@@ -4,7 +4,14 @@
 #include <stdint.h>
 #include "io.h"
 
-static volatile uint16_t* const VIDEO_MEMORY = (uint16_t*)0xB8000;
+static volatile uint16_t* VIDEO_MEMORY = (uint16_t*)0xB8000;
+static int shadow_mode = 0;   // 그래픽 모드: 문자 셀을 RAM 섀도 버퍼에 쓰고 gui.c 가 그려준다
+
+// 그래픽 모드용: 콘솔 출력을 VGA 대신 RAM 버퍼(80x25 셀)로 돌린다.
+void console_use_shadow(uint16_t* buf) {
+    VIDEO_MEMORY = buf;
+    shadow_mode = 1;
+}
 static const int VGA_WIDTH = 80;
 static const int VGA_HEIGHT = 25;
 
@@ -31,6 +38,7 @@ static uint16_t make_vga_entry(char c, uint8_t color) {
 
 // 하드웨어 커서를 소프트웨어 커서 위치에 맞춘다.
 void console_update_cursor(void) {
+    if (shadow_mode) return;
     uint16_t pos = (uint16_t)(cursor_row * VGA_WIDTH + cursor_col);
     outb(0x3D4, 0x0F);
     outb(0x3D5, (uint8_t)(pos & 0xFF));
