@@ -37,7 +37,7 @@ def main():
             out.append("    {" + ",".join(str(v) for v in data) + "},")
         out.append("};")
         out.append(f"const gfont_t gfont_{name} = {{ {cw}, {chh}, {base}, {FIRST}, {LAST}, "
-                   f"(const uint8_t*)font{name}_bits }};")
+                   f"(const uint8_t*)font{name}_bits, 0, 0 }};")
         out.append("")
     print("\n".join(out))
 

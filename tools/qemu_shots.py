@@ -2,7 +2,7 @@
 """qemu_shots.py - ISO 를 QEMU(헤드리스)로 부팅해 QEMU 모니터 screendump 로 스크린샷(PNG)을 찍는다.
 
 사용법:  python3 tools/qemu_shots.py build/terraOS.iso docs/screenshots
-결과:    gfx-boot-1.png, gfx-boot-2.png, gfx-dashboard.png, gfx-shell.png (+ debugcon 로그의 fps)
+결과:    fb-boot-1.png, fb-boot-2.png, fb-home.png, fb-home-typing.png, fb-dashboard.png, fb-shell.png (+ debugcon 로그의 fps)
 Pillow 필요(개발용 도구). 시나리오 시간은 소프트웨어 렌더링(TCG) 속도에 맞춰 넉넉히 잡았다.
 """
 import os, socket, subprocess, sys, tempfile, time
@@ -37,21 +37,25 @@ def main():
         for ch in text:
             cmd("sendkey " + {" ": "spc", "\n": "ret"}.get(ch, ch)); time.sleep(0.15)
     try:
-        # 부팅 애니메이션은 짧으므로(약 3초) 연속으로 여러 장을 찍어 둔다. 고를 장면은 BOOT_PICK="a,b" 로 지정.
-        time.sleep(float(os.environ.get("BOOT_WAIT", "1.0")))
-        n = int(os.environ.get("BOOT_BURST", "10"))
+        # 부팅 화면은 약 3초라 연속으로 여러 장을 찍어 둔다. 고를 장면은 BOOT_PICK="a,b" 로 지정.
+        time.sleep(float(os.environ.get("BOOT_WAIT", "0")))
+        n = int(os.environ.get("BOOT_BURST", "6"))
         for i in range(n):
             shot(f"burst-{i}")
-        pick = [int(v) for v in os.environ.get("BOOT_PICK", "2,6").split(",")]
+        pick = [int(v) for v in os.environ.get("BOOT_PICK", "2,3").split(",")]
         for k, idx in enumerate(pick, 1):
-            os.replace(os.path.join(out, f"burst-{idx}.png"), os.path.join(out, f"gfx-boot-{k}.png"))
-        time.sleep(4)
+            os.replace(os.path.join(out, f"burst-{idx}.png"), os.path.join(out, f"fb-boot-{k}.png"))
+        time.sleep(6)                       # 홈 등장 모션이 끝날 때까지
+        shot("fb-home")
+        keys("sta"); time.sleep(2)
+        shot("fb-home-typing")              # 명령 바 포커스 + 일치하는 타일 들어올림
+        keys("tus\n"); time.sleep(5)
+        shot("fb-dashboard")
+        keys("x"); time.sleep(2)            # 아무 키나 -> 복귀
         keys("help\n"); time.sleep(3)
         keys("clear\n"); time.sleep(1)
         keys("ls\n"); time.sleep(2)
-        shot("gfx-shell")
-        keys("status\n"); time.sleep(4)
-        shot("gfx-dashboard")
+        shot("fb-shell")
         for f in os.listdir(out):
             if f.startswith("burst-") and not os.environ.get("KEEP"): os.remove(os.path.join(out, f))
     finally:
