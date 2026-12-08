@@ -120,7 +120,7 @@ static uint32_t sys_write(uint32_t fd, const char* buf, uint32_t len) {
         extern uint8_t make_color(uint8_t fg, uint8_t bg);
         extern void console_putc(char c, uint8_t color);
         
-        uint8_t color = make_color(0x0F, 0x01);  // 흰색
+        uint8_t color = make_color(0x0F, 0x00);  // 흰색
         for (uint32_t i = 0; i < len && buf[i] != '\0'; ++i) {
             if (buf[i] == '\n') {
                 console_putc('\n', color);

@@ -2,6 +2,7 @@
 // 스택 트레이스, 메모리 덤프 등
 
 #include <stdint.h>
+#include "theme.h"
 
 // 외부 함수들
 extern void console_write(const char* s, uint8_t color);
@@ -12,7 +13,7 @@ extern void console_write_dec(uint32_t value, uint8_t color);
 
 // 스택 트레이스 (간단한 구현)
 void debug_stack_trace(void) {
-    uint8_t color = make_color(0x0E, 0x01);  // 노란색
+    uint8_t color = ATTR_VALUE;
     
     console_write("Stack trace:\n", color);
     
@@ -44,7 +45,7 @@ void debug_stack_trace(void) {
 
 // 메모리 덤프
 void debug_memory_dump(uint32_t addr, uint32_t size) {
-    uint8_t color = make_color(0x0A, 0x01);  // 초록색
+    uint8_t color = ATTR_FRAME;
     
     console_write("Memory dump at ", color);
     console_write_hex(addr, color);
@@ -81,7 +82,7 @@ void debug_memory_dump(uint32_t addr, uint32_t size) {
 
 // 레지스터 덤프
 void debug_register_dump(void) {
-    uint8_t color = make_color(0x0B, 0x01);  // 청록색
+    uint8_t color = ATTR_FRAME;
     
     uint32_t eax, ebx, ecx, edx, esi, edi, esp, ebp, eip, eflags;
     
