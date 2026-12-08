@@ -1,7 +1,13 @@
-// kernel/paging.c - 가장 기본적인 페이지 단위 메모리 관리 (4MiB identity map)
-// 향후 Mint Linux 스타일로 확장 가능한 첫 단계: 페이징 활성화만 담당
+// kernel/paging.c - 가장 기본적인 페이지 단위 메모리 관리 (identity map)
+// 0~4MiB 는 4KiB 페이지, 4~32MiB(그래픽 백버퍼 예약 영역 포함)와 선형 프레임버퍼(LFB)는
+// PSE 4MiB 페이지로 identity 매핑한다.
 
 #include <stdint.h>
+
+extern uint32_t gfx_fb_phys(void);
+extern uint32_t gfx_fb_size(void);
+
+#define PDE_4M_IDENTITY_LIMIT 0x03000000u   // 48 MiB 까지 identity (유저 ELF 16MiB~, 그래픽 버퍼 32MiB~)
 
 #define PAGE_SIZE     4096
 #define NUM_ENTRIES   1024
@@ -38,6 +44,25 @@ void paging_init(void) {
 
     // 페이지 디렉터리의 첫 엔트리에 첫 페이지 테이블을 연결
     page_directory[0] = (uint32_t)first_page_table | 0x3;
+
+    // 4MiB 페이지(PSE) 사용: CR4.PSE 켜기
+    uint32_t cr4;
+    __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
+    cr4 |= 0x10;
+    __asm__ volatile("mov %0, %%cr4" :: "r"(cr4));
+
+    // 4~32 MiB: 커널 힙/프레임 할당자 영역 밖의 예약 영역(그래픽 버퍼 등). Present|RW|PS
+    for (uint32_t a = 0x400000; a < PDE_4M_IDENTITY_LIMIT; a += 0x400000) {
+        page_directory[a >> 22] = a | 0x83;
+    }
+
+    // 선형 프레임버퍼: 보통 0xFD000000 / 0xE0000000 부근. 캐시 비활성(PCD|PWT) 로 매핑
+    uint32_t fb = gfx_fb_phys(), fb_size = gfx_fb_size();
+    if (fb_size) {
+        for (uint32_t a = fb & ~0x3FFFFFu; a < fb + fb_size; a += 0x400000) {
+            page_directory[a >> 22] = a | 0x9B;   // P|RW|PWT|PCD|PS
+        }
+    }
 
     load_page_directory(page_directory);
     enable_paging();
