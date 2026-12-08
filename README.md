@@ -5,7 +5,7 @@
 ## 📋 목차
 
 - [주요 기능](#주요-기능)
-- [그래픽 UI (FRIDAY 테마)](#그래픽-ui-friday-테마)
+- [그래픽 UI (FRIDAY 디자인 언어)](#그래픽-ui-friday-디자인-언어)
 - [UI (FRIDAY 스타일 HUD, 텍스트 모드 폴백)](#ui-friday-스타일-hud)
 - [알려진 제한](#알려진-제한)
 - [요구사항](#요구사항)
@@ -42,29 +42,40 @@
 - **시그널**: `signal.c`에 전송/핸들러 코드는 있으나 스케줄러나 `kill` 명령과 연결되어 있지 않습니다.
 - **네트워크**: `network.c`는 소켓 구조체/상수와 소켓 테이블 생성·bind·listen 정도의 골격입니다. NIC 드라이버, 패킷 송수신, TCP/IP 스택은 없습니다.
 - **SMP**: `smp.c`는 약 40줄의 단일 코어 스텁입니다 (`cpu_count = 1`, APIC 초기화 없음, AP 부팅 없음).
-- **그래픽(레거시)**: `graphics.c`는 플레이스홀더입니다. 실제 그래픽 모드는 `gfx.c` / `gui.c`가 담당합니다 ([그래픽 UI](#그래픽-ui-friday-테마) 참고).
+- **그래픽(레거시)**: `graphics.c`는 플레이스홀더입니다. 실제 그래픽 모드는 `gfx.c` / `gui.c`가 담당합니다 ([그래픽 UI](#그래픽-ui-friday-디자인-언어) 참고).
 
-## 🖥️ 그래픽 UI (FRIDAY 테마)
+## 🖥️ 그래픽 UI (FRIDAY 디자인 언어)
 
-텍스트 모드 HUD가 "BIOS 같다"는 피드백에 따라, GRUB 멀티부트로 **1024x768x32 선형 프레임버퍼**를 받아 부드러운 데스크톱 느낌의 UI를 그립니다. 프레임버퍼가 없으면 아래의 [텍스트 모드 HUD](#ui-friday-스타일-hud)가 그대로 동작합니다.
+GRUB 멀티부트로 **1024x768x32 선형 프레임버퍼**를 받아 차분한 프리미엄 다크 UI 를 그립니다. 디자인은 FRIDAY Browser 앱의 디자인 언어(근검정 바탕, 파스텔 블루 단일 포인트, 유리 카드와 헤어라인, 아껴 쓰는 글로우, 부드러운 등장 모션)를 TerraOS 에 맞게 옮긴 것입니다. 프레임버퍼가 없으면 아래의 [텍스트 모드 HUD](#ui-friday-스타일-hud)가 그대로 동작합니다.
 
-| 부팅 애니메이션 (진행 37%) | 부팅 애니메이션 (진행 73%) |
+| 부팅 (서브시스템 줄 페이드인) | 부팅 (완료 + 인사말) |
 |---|---|
-| ![boot 1](docs/screenshots/gfx-boot-1.png) | ![boot 2](docs/screenshots/gfx-boot-2.png) |
+| ![boot 1](docs/screenshots/fb-boot-1.png) | ![boot 2](docs/screenshots/fb-boot-2.png) |
 
-| 대시보드 (`status` / `hud`) | 셸 (반투명 터미널 창) |
+| 홈 (시계 + 명령 바 + 타일 + FRIDAY 카드) | 홈: `sta` 입력 중 (포커스 후광, 일치 타일 들어올림) |
 |---|---|
-| ![dashboard](docs/screenshots/gfx-dashboard.png) | ![shell](docs/screenshots/gfx-shell.png) |
+| ![home](docs/screenshots/fb-home.png) | ![home typing](docs/screenshots/fb-home-typing.png) |
 
+| 상태 (`status` / `hud`) | 셸 (터미널 창) |
+|---|---|
+| ![dashboard](docs/screenshots/fb-dashboard.png) | ![shell](docs/screenshots/fb-shell.png) |
+
+> 프레임버퍼가 없을 때의 텍스트 모드 폴백(`make run-text`)도 그대로 부팅합니다: [스크린샷](docs/screenshots/fb-textmode-fallback.png)
+>
+> 이전 테마(시안 네온 "HUD")의 스크린샷은 `docs/screenshots/previous-theme/` 에 참고용으로 남겨 두었습니다.
+
+- **홈**: 가는 ExtraLight 큰 시계(RTC 가 읽힐 때만. 못 읽으면 시계 대신 가동 시간을 표시하고 인사말도 하지 않음), RTC 시각 기반 인사말, 명령 바(= 셸 입력 줄), 바로가기 타일(Shell/Status/Tasks/Memory — 입력과 일치하는 타일이 1px 올라오고 테두리가 밝아짐), 실시간 시스템 정보 행과 빠른 실행 칩이 있는 "FRIDAY" 카드. 키보드만 있어서 타일/칩은 명령 힌트입니다(마우스 없음). 홈에서 명령을 실행하면 출력이 보이도록 셸 창으로 전환되고, `home` / `shell` 명령으로 화면을 오갑니다.
+- **크롬**: 상단 탭 스트립(활성 탭에 부드러운 2px 포인트 선), 주소/측정값 알약이 있는 툴바 행, 초록 "System OK" 알약. 탭은 표시용이며 `home` / `shell` / `status` 명령으로 이동합니다.
+- **모션**: 항목마다 30ms 간격으로 페이드 + 6px 상승하는 등장(ease-out, 0.45s), 1초 주기로 숨쉬는 오브와 콜론, 얇은 호(arc) 진행 링. 스캔라인/홀로그램 효과는 없습니다.
+- **색/치수**: 모두 `kernel/gtheme.h` 한 곳에 있습니다 (배경 `#050506`, 표면 `#0A0A0B/#111114/#1A1A1F`, 카드 `rgba(16,16,20,.62)`, 헤어라인 `rgba(255,255,255,.09)`, 텍스트 `#F2F2F4`/`#9A9AA3`/`#63636C`, 포인트 `#9CC2FF`, 초록 `#63D59A`, 앰버 `#F3C26B`).
 - **프레임버퍼**: `boot/boot.asm` 의 멀티부트 헤더가 1024x768x32 를 요청하고, `kernel/gfx.c` 가 멀티부트 정보 구조체(addr/pitch/width/height/bpp)를 읽습니다. LFB(보통 `0xFD000000`)는 `paging.c` 에서 PSE 4MiB 페이지로 매핑합니다.
 - **메모리 배치**: 백버퍼와 배경 레이어(각 3 MiB)는 물리 32 MiB(`GFX_RESERVED_BASE`)부터 예약합니다. 프레임 할당자(0~4MiB), 힙(커널 끝~+1MiB), 유저 ELF 로드 영역(16MiB~)과 겹치지 않습니다.
-- **렌더러(`gfx.c`)**: 더블 버퍼링 + `rep movsl` 프레젠트, 픽셀/사각형/선(Wu 안티앨리어싱), 알파 블렌딩, 둥근 사각형(안티앨리어싱), 수직/수평 그라데이션, 박스 블러를 가로·세로 프로파일의 곱으로 근사한 그림자/글로우, 안티앨리어싱 호(링). 부동소수점 없이 정수/고정소수점만 사용합니다.
-- **폰트**: JetBrains Mono 를 16px / 24px 의 8비트 알파 비트맵으로 변환해 `kernel/gfont_data.c` 에 넣었습니다 (`tools/gen_font.py`, Pillow는 생성 시에만 필요). 라이선스는 SIL OFL 1.1 이며 [THIRD_PARTY.md](THIRD_PARTY.md) 와 `third_party/JetBrainsMono-OFL.txt` 에 있습니다.
-- **FRIDAY 테마**: 어두운 배경 + 비네트 + 천천히 움직이는 빛과 스캔 라인, 시안(`#00E5FF`) 포인트와 글로우, 둥근 반투명 유리 패널과 부드러운 그림자. 색/치수는 `kernel/gtheme.h` 에 모여 있습니다.
-- **부팅 화면**: 글로우 링 진행바, `TERRA OS` 로고, 서브시스템 줄 페이드인, RTC 기반 인사말. PIT 로 타이밍을 맞추며 약 3초이고 아무 키로 건너뜁니다.
-- **대시보드**: 상단 바(시계/업타임), SYSTEM, MEMORY(부드럽게 움직이는 바), TASKS 패널, 하단 힌트 바. 데이터는 기존 `memory_get_info` / `heap_get_info` / `task_get_info` 를 씁니다.
-- **셸**: 콘솔 출력(`console.c`)을 RAM 섀도 버퍼(80x25 셀)로 돌리고 `gui.c` 가 이 셀을 안티앨리어싱 폰트로 터미널 창에 그립니다. 키보드 입력과 셸 코드는 그대로입니다. CP437 박스 문자는 직접 그립니다.
-- **측정(QEMU TCG, Apple Silicon, 소프트웨어 렌더링)**: 전체 화면 합성 + 프레젠트가 프레임당 약 40ms (**25~26 fps**) 입니다. 매 프레임 배경 복사(3 MiB), 그림자/글로우, 유리 패널, 텍스트를 전부 다시 그리며 더티 렉트 최적화는 아직 없습니다. fps 는 `-debugcon` 으로도 출력됩니다.
+- **렌더러(`gfx.c`)**: 더블 버퍼링 + `rep movsl` 프레젠트, 픽셀/사각형/선(Wu 안티앨리어싱), 알파 블렌딩, 둥근 사각형(안티앨리어싱), 그라데이션, 안티앨리어싱 호(링), 고정폭/프로포셔널 알파 비트맵 텍스트. 부동소수점 없이 정수/고정소수점만 사용합니다.
+- **폰트**: UI 는 **Inter**(12/15/20/40px 와 큰 시계용 112px ExtraLight, 숫자 폭 고정)를 프로포셔널 8비트 알파 비트맵으로 변환해 `kernel/gfont_inter.c` 에 넣었고(`tools/gen_font_inter.py`), 터미널 창만 **JetBrains Mono** 16px(`kernel/gfont_data.c`)를 씁니다. 생성 시에만 Pillow 가 필요하고 라이선스는 둘 다 SIL OFL 1.1 입니다([THIRD_PARTY.md](THIRD_PARTY.md), `third_party/`). **ASCII(0x20~0x7E) 글리프만 있고 한글은 없습니다.** UI 문자열은 영어입니다. 커닝은 적용하지 않습니다.
+- **배경 캐시**: 바탕색 + 상단 방사형 블루 글로우(4x4 디더로 밴딩 방지)를 시작할 때 한 번만 그려 배경 레이어에 저장하고, 프레임마다 복사만 합니다.
+- **부팅 화면**: 근검정 바탕, 가벼운 제품명과 오브, 헤어라인 진행바, 서브시스템 줄(작은 초록/파랑 점)이 흐리게 페이드인. 인사말은 RTC 를 읽을 수 있을 때만 시간대에 맞게("Good morning/afternoon/evening"), 못 읽으면 "Welcome". PIT 로 타이밍을 맞추며 약 3초이고 아무 키로 건너뜁니다. RTC 는 보통 UTC 로 설정돼 있어 QEMU 에서는 호스트의 UTC 시각이 그대로 보입니다.
+- **셸**: 콘솔 출력(`console.c`)을 RAM 섀도 버퍼(80x25 셀)로 돌리고 `gui.c` 가 이 셀을 터미널 창에 그립니다. 홈의 명령 바는 같은 버퍼의 현재 입력 줄을 보여줍니다. 키보드 입력과 셸 코드는 그대로이며(`home`/`shell` 처리용 훅 한 줄만 추가) CP437 박스 문자는 직접 그립니다.
+- **측정(QEMU TCG, Apple Silicon, 소프트웨어 렌더링)**: 프레임 한 장이 약 30ms 이내로 **33 fps**(PIT 10ms 틱 단위 + 프레임 제한 30ms)입니다. 이전 테마는 약 40ms(25~26 fps)였습니다. 움직이는 빛과 그림자/글로우 연산을 없애고 배경을 캐시한 효과입니다. fps 는 화면의 `FPS` 알약과 `-debugcon` 에도 출력됩니다.
 
 ### 실행 (그래픽 모드)
 QEMU 의 `-kernel` 직접 로더는 비디오 모드를 설정하지 못하므로, `make run` 은 GRUB ISO 로 부팅합니다.
@@ -76,7 +87,8 @@ python3 tools/qemu_shots.py build/terraOS.iso docs/screenshots   # 헤드리스 
 ```
 
 ### 그래픽 UI 의 알려진 한계
-- 소프트웨어 렌더링이라 QEMU(TCG)에서 약 25 fps 입니다. 더티 렉트/패널 캐시가 없습니다.
+- 소프트웨어 렌더링이라 QEMU(TCG)에서 약 33 fps 입니다. 배경만 캐시하고 더티 렉트는 아직 없습니다.
+- 타일/칩/탭은 명령 힌트일 뿐 클릭할 수 없습니다(마우스 입력이 없음). 터미널 창의 CP437 박스 문자는 흉내만 내서 모서리가 거칩니다. 프로포셔널 폰트는 커닝/서브픽셀 위치가 없습니다.
 - 프레임버퍼는 UC(PCD|PWT)로 매핑합니다. 실제 하드웨어에서는 PAT 의 Write-Combining 이 더 빠르지만 아직 사용하지 않습니다. 실제 하드웨어에서는 검증하지 못했습니다.
 - 32bpp `0x00RRGGBB` 선형 프레임버퍼만 지원하며, 그 외(또는 RAM 이 부족한 경우)는 텍스트 모드로 폴백합니다. 해상도는 GRUB 이 정해 주는 값을 따릅니다(레이아웃은 1024x768 기준).
 - 셸 명령은 동기적으로 실행되므로 `demo-*` 같은 긴 명령 중에는 화면이 갱신되지 않습니다. 마우스/창 이동은 없습니다 (1~2단계 범위).
@@ -226,9 +238,9 @@ terraOS/
 │   ├── network.c      # 네트워크 스택
 │   ├── graphics.c     # (레거시 플레이스홀더)
 │   ├── gfx.c / gfx.h  # 프레임버퍼 렌더러 (더블 버퍼, 알파, 둥근 사각형, 그림자, 호)
-│   ├── gfont.h / gfont_data.c # 안티앨리어싱 폰트 (JetBrains Mono, 생성 파일)
-│   ├── gui.c / gui.h  # 그래픽 UI (부팅 애니메이션, 대시보드, 터미널 창)
-│   ├── gtheme.h       # 그래픽 테마 상수
+│   ├── gfont.h / gfont_inter.c / gfont_data.c # 안티앨리어싱 폰트 (Inter 프로포셔널 / JetBrains Mono 터미널, 생성 파일)
+│   ├── gui.c / gui.h  # 그래픽 UI (부팅, 홈, 상태 대시보드, 터미널 창)
+│   ├── gtheme.h       # 그래픽 테마 토큰 (색/치수/모션)
 │   ├── smp.c          # SMP 지원
 │   ├── shell.c        # 쉘 인터프리터
 │   ├── path.c         # 경로 관리

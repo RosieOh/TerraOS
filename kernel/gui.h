@@ -1,4 +1,4 @@
-// kernel/gui.h - 그래픽 모드 UI (FRIDAY 테마): 부팅 애니메이션, 데스크톱, 대시보드, 터미널 창
+// kernel/gui.h - 그래픽 모드 UI (FRIDAY 디자인 언어): 부팅 애니메이션, 데스크톱, 대시보드, 터미널 창
 #ifndef TERRAOS_GUI_H
 #define TERRAOS_GUI_H
 
@@ -17,6 +17,7 @@ void gui_boot_begin(void);
 void gui_boot_step(const char* name, const char* detail);
 void gui_boot_end(void);
 
+int  gui_command_submitted(const char* line);   // 셸이 명령 한 줄을 읽은 직후: home/shell 이면 1 (처리됨)
 void gui_status_screen(void);               // status / hud: 전체 화면 대시보드 (아무 키나 누르면 복귀)
 
 #endif

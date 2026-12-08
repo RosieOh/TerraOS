@@ -491,6 +491,10 @@ void kmain(uint32_t multiboot_magic, uint32_t multiboot_info_addr) {
         design_print_prompt();
         keyboard_read_line(line, sizeof(line), default_color);
 
+        // 그래픽 모드: home / shell 같은 화면 전환 명령을 GUI 가 먼저 처리한다 (텍스트 모드에서는 항상 0)
+        extern int gui_command_submitted(const char* line);
+        if (gui_command_submitted(line)) continue;
+
         if (str_eq(line, "help")) {
             ui_help_panel();
         } else if (str_eq(line, "status") || str_eq(line, "hud")) {
