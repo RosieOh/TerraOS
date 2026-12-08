@@ -5,6 +5,7 @@
 ## 📋 목차
 
 - [주요 기능](#주요-기능)
+- [UI (FRIDAY 스타일 HUD)](#ui-friday-스타일-hud)
 - [알려진 제한](#알려진-제한)
 - [요구사항](#요구사항)
 - [빌드 방법](#빌드-방법)
@@ -42,12 +43,32 @@
 - **SMP**: `smp.c`는 약 40줄의 단일 코어 스텁입니다 (`cpu_count = 1`, APIC 초기화 없음, AP 부팅 없음).
 - **그래픽**: `graphics.c`는 플레이스홀더입니다. VBE 정보를 파싱하지 않으며 항상 `initialized = 0`입니다 (VGA 텍스트 모드만 사용).
 
+## 🎨 UI (FRIDAY 스타일 HUD)
+
+영화 속 AI 비서 FRIDAY 같은 홀로그램 HUD 느낌을 VGA 텍스트 모드(80x25, 그래픽 모드 없음)만으로 구현했습니다. 시안(cyan) 계열 팔레트와 CP437 박스 문자를 사용합니다.
+
+| 부팅 시퀀스 | 셸 |
+|---|---|
+| ![boot](docs/screenshots/01-boot-progress.png) | ![shell](docs/screenshots/03-shell.png) |
+
+| `help` 패널 | `status` / `hud` 대시보드 |
+|---|---|
+| ![help](docs/screenshots/04-help.png) | ![status](docs/screenshots/05-status.png) |
+
+- **헤더/상태바**: 상단에 `T E R R A  O S` · 태그라인 · 업타임, 하단에 태스크 수 · 남은 프레임 메모리 · 키 힌트 (1초마다 갱신)
+- **부팅 시퀀스**: 서브시스템 초기화 직후마다 `[ OK ]` 줄과 블록 문자(`0xDB`/`0xB0`) 진행 바를 표시하고, RTC 시각에 맞춰 인사말을 출력합니다. PIT로 속도를 맞추며 약 2초 안에 끝나고, 아무 키나 누르면 건너뜁니다.
+- **셸**: `terra:/ ►` 프롬프트, 프레임 안쪽 창에서 스크롤, `help`는 프레임 패널, `status`(별칭 `hud`)는 SYSTEM/MEMORY/TASKS 패널을 0.25초마다 갱신하는 라이브 대시보드입니다 (아무 키나 누르면 복귀).
+- **코드 구조**: 색/글리프는 `kernel/theme.h` 한 곳에 상수로 모았고(팔레트를 바꾸려면 이 파일만 수정), `kernel/ui.c`/`ui.h`에 `ui_put_str_at`, `ui_draw_hline`, `ui_draw_box`, `ui_draw_panel`, `ui_draw_progress` 같은 재사용 헬퍼가 있습니다. 콘솔(`console.c`)은 창(window) 영역 안에서 스크롤합니다.
+
+스크린샷은 QEMU 모니터의 `screendump`로 캡처했습니다 (`qemu-system-i386 -kernel build/bin/kernel.elf -display none -monitor ...`).
+
 ## ⚠️ 알려진 제한
 
 소스에 하드코딩된 한계입니다. 구조적 제약이므로 사용·확장 시 주의하세요.
 
 - **페이징은 4MiB identity map 한 개뿐입니다** (`kernel/paging.c`): 페이지 디렉터리 엔트리 0 하나에 페이지 테이블 하나(1024 × 4KiB)만 연결하며, 모두 Supervisor 전용(User 비트 없음)입니다. 0~4MiB 밖 주소(예: 16MiB에 링크되는 유저 ELF, 4MiB를 넘는 힙)에 접근하면 페이지 폴트가 발생합니다. 프로세스별 주소 공간도 없습니다.
 - **시그널은 `MAX_PROCESSES` = 8 인 정적 배열입니다** (`kernel/signal.c`): `process_signals[8]` 고정 크기이며 PID 8 이상은 `-1`을 반환합니다. 태스크 수 상한(`MAX_TASKS` = 8)과도 맞물려 있습니다.
+- **`demo-coop` / `demo-preempt` 데모는 동작하지 않습니다**: `demo-coop`은 TaskA 종료 후 루프가 멈추고, `demo-preempt`의 컨텍스트 스위치는 예외를 일으킵니다. 이전에는 IRQ 핸들러가 잘못된 인자를 받아 타이머 틱 자체가 처리되지 않아 가려져 있던 문제입니다 (HUD 작업에서 IRQ 인자 전달을 고치며 드러남).
 - 태스크 스택은 4KiB(`STACK_SIZE`)로 고정이고, 파일 디스크립터는 전역 테이블 16개(`MAX_FDS`)입니다.
 - 시스템 콜의 유저 포인터 검증(`user_range_ok`)은 [1MiB, 2GiB) 범위와 wrap-around만 확인하는 최소 방어선이며, 커널 메모리를 완전히 보호하지는 않습니다.
 
