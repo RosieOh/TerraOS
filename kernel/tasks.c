@@ -2,6 +2,7 @@
 // 타이머 인터럽트 기반 태스크 스위칭
 
 #include <stdint.h>
+#include "theme.h"
 
 // 태스크 컨텍스트 구조체 (레지스터 저장용)
 typedef struct {
@@ -328,26 +329,28 @@ uint32_t task_fork_current_pid(void) {
 
 // 현재 태스크 정보 출력
 void task_print_info(void) {
-    uint8_t color = make_color(0x0F, 0x01);
-    console_write("Tasks:\n", color);
-    for (int i = 0; i < num_tasks; ++i) {
-        task_t* t = &tasks[i];
-        console_write("  [", color);
-        console_write_dec(t->pid, color);
-        console_write("] ", color);
-        console_write(t->name, color);
-        console_write(" - state: ", color);
-        if (t->state == TASK_STATE_READY) console_write("READY", color);
-        else if (t->state == TASK_STATE_RUNNING) console_write("RUNNING", color);
-        else if (t->state == TASK_STATE_DONE) console_write("DONE", color);
-        else console_write("UNKNOWN", color);
-        console_putc('\n', color);
-    }
+    extern void monitor_task_table(void);
+    console_write("TASKS\n", ATTR_FRAME);
+    monitor_task_table();
+}
+
+// HUD/모니터용 조회 API
+int task_get_count(void) {
+    return num_tasks;
+}
+
+int task_get_info(int idx, const char** name, uint32_t* pid, int* state, int* prio) {
+    if (idx < 0 || idx >= num_tasks) return 0;
+    if (name) *name = tasks[idx].name;
+    if (pid) *pid = tasks[idx].pid;
+    if (state) *state = (int)tasks[idx].state;
+    if (prio) *prio = tasks[idx].priority;
+    return 1;
 }
 
 // 데모 태스크 함수들
 void preemptive_taskA(void) {
-    uint8_t color = make_color(0x0E, 0x01);
+    uint8_t color = ATTR_VALUE;
     for (int i = 0; i < 20; ++i) {
         console_write("[TaskA #", color);
         console_write_dec(i, color);
@@ -360,7 +363,7 @@ void preemptive_taskA(void) {
 }
 
 void preemptive_taskB(void) {
-    uint8_t color = make_color(0x0B, 0x01);
+    uint8_t color = ATTR_FRAME;
     for (int i = 0; i < 20; ++i) {
         console_write("[TaskB #", color);
         console_write_dec(i, color);
@@ -374,7 +377,7 @@ void preemptive_taskB(void) {
 
 // 선점형 멀티태스킹 데모
 void run_preemptive_demo(void) {
-    uint8_t color = make_color(0x0F, 0x01);
+    uint8_t color = make_color(0x0F, 0x00);
     
     console_write("\n=== Preemptive Multitasking Demo ===\n", color);
     console_write("Two tasks will run preemptively via timer interrupts.\n", color);
@@ -424,7 +427,7 @@ void usermode_demo_task(void) {
 
 // 유저 모드 데모
 void run_usermode_demo(void) {
-    uint8_t color = make_color(0x0F, 0x01);
+    uint8_t color = make_color(0x0F, 0x00);
     
     console_write("\n=== User Mode Demo ===\n", color);
     console_write("Creating a task that runs in user mode (Ring 3).\n", color);

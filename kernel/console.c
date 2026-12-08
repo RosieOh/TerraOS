@@ -1,15 +1,22 @@
 // kernel/console.c - VGA 텍스트 모드 콘솔 및 숫자 출력 헬퍼
-// kernel.c 에서 분리됨 (동작 변경 없음)
+// kernel.c 에서 분리됨. 창(window) 영역 안에서 스크롤하는 콘솔을 지원한다.
 
 #include <stdint.h>
+#include "io.h"
 
 static volatile uint16_t* const VIDEO_MEMORY = (uint16_t*)0xB8000;
 static const int VGA_WIDTH = 80;
 static const int VGA_HEIGHT = 25;
 
-// 키보드 라인 편집(kernel.c)에서 백스페이스 처리를 위해 공유한다.
+// 키보드 라인 편집(kernel.c)에서 사용한다.
 int cursor_row = 0;
 int cursor_col = 0;
+
+// 콘솔 창 (포함 범위). 기본은 전체 화면이며 HUD 가 프레임 안쪽으로 좁힌다.
+static int win_top = 0;
+static int win_bottom = 24;
+static int win_left = 0;
+static int win_right = 79;
 
 // --- VGA 텍스트 모드 콘솔 --------------------------------------------------
 
@@ -17,8 +24,18 @@ uint8_t make_color(uint8_t fg, uint8_t bg) {
     return (bg << 4) | (fg & 0x0F);
 }
 
+// CP437 문자(0x80 이상)가 부호 확장으로 속성 바이트를 망치지 않도록 uint8_t 로 변환한다.
 static uint16_t make_vga_entry(char c, uint8_t color) {
-    return (uint16_t)c | ((uint16_t)color << 8);
+    return (uint16_t)(uint8_t)c | ((uint16_t)color << 8);
+}
+
+// 하드웨어 커서를 소프트웨어 커서 위치에 맞춘다.
+void console_update_cursor(void) {
+    uint16_t pos = (uint16_t)(cursor_row * VGA_WIDTH + cursor_col);
+    outb(0x3D4, 0x0F);
+    outb(0x3D5, (uint8_t)(pos & 0xFF));
+    outb(0x3D4, 0x0E);
+    outb(0x3D5, (uint8_t)((pos >> 8) & 0xFF));
 }
 
 void put_char_at(int row, int col, char c, uint8_t color) {
@@ -28,6 +45,48 @@ void put_char_at(int row, int col, char c, uint8_t color) {
     VIDEO_MEMORY[row * VGA_WIDTH + col] = make_vga_entry(c, color);
 }
 
+void console_set_window(int top, int bottom, int left, int right) {
+    if (top < 0) top = 0;
+    if (left < 0) left = 0;
+    if (bottom >= VGA_HEIGHT) bottom = VGA_HEIGHT - 1;
+    if (right >= VGA_WIDTH) right = VGA_WIDTH - 1;
+    if (top > bottom || left > right) return;
+    win_top = top;
+    win_bottom = bottom;
+    win_left = left;
+    win_right = right;
+    cursor_row = top;
+    cursor_col = left;
+    console_update_cursor();
+}
+
+void console_reset_window(void) {
+    console_set_window(0, VGA_HEIGHT - 1, 0, VGA_WIDTH - 1);
+}
+
+void console_set_cursor(int row, int col) {
+    if (row < win_top) row = win_top;
+    if (row > win_bottom) row = win_bottom;
+    if (col < win_left) col = win_left;
+    if (col > win_right) col = win_right;
+    cursor_row = row;
+    cursor_col = col;
+    console_update_cursor();
+}
+
+// 창 전체를 지우고 커서를 창의 왼쪽 위로 보낸다.
+void console_clear_window(uint8_t color) {
+    uint16_t blank = make_vga_entry(' ', color);
+    for (int y = win_top; y <= win_bottom; ++y) {
+        for (int x = win_left; x <= win_right; ++x) {
+            VIDEO_MEMORY[y * VGA_WIDTH + x] = blank;
+        }
+    }
+    cursor_row = win_top;
+    cursor_col = win_left;
+    console_update_cursor();
+}
+
 void clear_screen(uint8_t color) {
     uint16_t blank = make_vga_entry(' ', color);
     for (int y = 0; y < VGA_HEIGHT; ++y) {
@@ -35,36 +94,75 @@ void clear_screen(uint8_t color) {
             VIDEO_MEMORY[y * VGA_WIDTH + x] = blank;
         }
     }
-    cursor_row = 0;
-    cursor_col = 0;
+    cursor_row = win_top;
+    cursor_col = win_left;
+    console_update_cursor();
 }
 
-static void console_newline(void) {
-    cursor_col = 0;
-    ++cursor_row;
-    if (cursor_row >= VGA_HEIGHT) {
-        cursor_row = VGA_HEIGHT - 1;
-        // 아직은 스크롤을 구현하지 않고 마지막 줄에만 계속 쓴다.
+// 창 내용을 n 줄 위로 스크롤한다 (아래쪽은 color 로 채움). 커서는 건드리지 않는다.
+void console_scroll_up(int n, uint8_t color) {
+    int height = win_bottom - win_top + 1;
+    if (n <= 0) return;
+    if (n > height) n = height;
+    for (int y = win_top; y <= win_bottom - n; ++y) {
+        for (int x = win_left; x <= win_right; ++x) {
+            VIDEO_MEMORY[y * VGA_WIDTH + x] = VIDEO_MEMORY[(y + n) * VGA_WIDTH + x];
+        }
+    }
+    uint16_t blank = make_vga_entry(' ', color);
+    for (int y = win_bottom - n + 1; y <= win_bottom; ++y) {
+        for (int x = win_left; x <= win_right; ++x) {
+            VIDEO_MEMORY[y * VGA_WIDTH + x] = blank;
+        }
     }
 }
 
-void console_putc(char c, uint8_t color) {
+// 현재 창의 가로 폭
+int console_window_width(void) {
+    return win_right - win_left + 1;
+}
+
+// 키보드 라인 편집용: 커서를 한 칸 지우며 뒤로 (창 왼쪽 끝이면 false)
+int console_backspace(uint8_t color) {
+    if (cursor_col <= win_left) return 0;
+    --cursor_col;
+    put_char_at(cursor_row, cursor_col, ' ', color);
+    console_update_cursor();
+    return 1;
+}
+
+static void console_newline(uint8_t color) {
+    cursor_col = win_left;
+    ++cursor_row;
+    if (cursor_row > win_bottom) {
+        cursor_row = win_bottom;
+        console_scroll_up(1, (uint8_t)(color & 0xF0));
+    }
+}
+
+static void console_putc_raw(char c, uint8_t color) {
     if (c == '\n') {
-        console_newline();
+        console_newline(color);
         return;
     }
 
     put_char_at(cursor_row, cursor_col, c, color);
     ++cursor_col;
-    if (cursor_col >= VGA_WIDTH) {
-        console_newline();
+    if (cursor_col > win_right) {
+        console_newline(color);
     }
+}
+
+void console_putc(char c, uint8_t color) {
+    console_putc_raw(c, color);
+    console_update_cursor();
 }
 
 void console_write(const char* s, uint8_t color) {
     while (*s) {
-        console_putc(*s++, color);
+        console_putc_raw(*s++, color);
     }
+    console_update_cursor();
 }
 
 // 10진수 출력

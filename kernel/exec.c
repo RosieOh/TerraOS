@@ -34,7 +34,7 @@ static int str_len(const char* s) {
 
 // 파이프 실행
 int exec_pipe(const char* cmd1, const char* arg1, const char* cmd2, const char* arg2) {
-    uint8_t color = make_color(0x0F, 0x01);
+    uint8_t color = make_color(0x0F, 0x00);
     
     // 파이프 생성
     uint32_t read_fd = 0, write_fd = 0;
@@ -84,7 +84,7 @@ int exec_pipe(const char* cmd1, const char* arg1, const char* cmd2, const char* 
 
 // 리다이렉션 실행
 int exec_redirect(const char* cmd, const char* arg, const char* file, int is_output) {
-    uint8_t color = make_color(0x0F, 0x01);
+    uint8_t color = make_color(0x0F, 0x00);
     
     if (is_output) {
         // 출력 리다이렉션 (>)

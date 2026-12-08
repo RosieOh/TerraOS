@@ -81,7 +81,7 @@ static uint32_t dev_console_write(const void* buffer, uint32_t size) {
     extern void console_putc(char c, uint8_t color);
     extern uint8_t make_color(uint8_t fg, uint8_t bg);
     const char* buf = (const char*)buffer;
-    uint8_t color = make_color(0x0F, 0x01);
+    uint8_t color = make_color(0x0F, 0x00);
     for (uint32_t i = 0; i < size; ++i) {
         console_putc(buf[i], color);
     }

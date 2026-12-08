@@ -24,7 +24,12 @@ isr%1:
     mov fs, ax
     mov gs, ax
 
+    ; C 핸들러 인자(int_no, err_code)를 cdecl 순서로 다시 push 한다.
+    ; 스택 상단은 세그먼트/pusha 저장분이라, 인자를 직접 넘기지 않으면 쓰레기 값이 전달된다.
+    push dword [esp + 52]   ; err_code
+    push dword [esp + 52]   ; int_no
     call isr_handler
+    add esp, 8
 
     pop gs
     pop fs
@@ -53,7 +58,12 @@ isr%1:
     mov fs, ax
     mov gs, ax
 
+    ; C 핸들러 인자(int_no, err_code)를 cdecl 순서로 다시 push 한다.
+    ; 스택 상단은 세그먼트/pusha 저장분이라, 인자를 직접 넘기지 않으면 쓰레기 값이 전달된다.
+    push dword [esp + 52]   ; err_code
+    push dword [esp + 52]   ; int_no
     call isr_handler
+    add esp, 8
 
     pop gs
     pop fs
@@ -83,7 +93,10 @@ irq%1:
     mov fs, ax
     mov gs, ax
 
+    push dword [esp + 52]   ; err_code
+    push dword [esp + 52]   ; int_no
     call irq_handler
+    add esp, 8
 
     pop gs
     pop fs
