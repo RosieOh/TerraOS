@@ -19,10 +19,10 @@ QEMU         := qemu-system-i386
 GRUB_MKRESCUE := $(firstword $(shell command -v grub-mkrescue i686-elf-grub-mkrescue grub2-mkrescue 2>/dev/null) grub-mkrescue)
 
 BOOT_SRCS    := boot/boot.asm
-KERNEL_SRCS  := kernel/kernel.c kernel/console.c kernel/hwinit.c kernel/interrupts.asm kernel/paging.c kernel/ramfs.c kernel/tasks.c kernel/syscall.c kernel/gdt.c kernel/usermode.asm kernel/elf.c kernel/ramfs_hello.c kernel/memory.c kernel/keyboard.c kernel/log.c kernel/time.c kernel/env.c kernel/vfs.c kernel/signal.c kernel/pipe.c kernel/network.c kernel/graphics.c kernel/smp.c kernel/shell.c kernel/path.c kernel/devfs.c kernel/heap.c kernel/exec.c kernel/debug.c kernel/monitor.c kernel/design.c kernel/ui.c kernel/gfx.c kernel/gfont_data.c kernel/gui.c
+KERNEL_SRCS  := kernel/kernel.c kernel/console.c kernel/hwinit.c kernel/interrupts.asm kernel/paging.c kernel/ramfs.c kernel/tasks.c kernel/syscall.c kernel/gdt.c kernel/usermode.asm kernel/elf.c kernel/ramfs_hello.c kernel/memory.c kernel/keyboard.c kernel/log.c kernel/time.c kernel/env.c kernel/vfs.c kernel/signal.c kernel/pipe.c kernel/network.c kernel/graphics.c kernel/smp.c kernel/shell.c kernel/path.c kernel/devfs.c kernel/heap.c kernel/exec.c kernel/debug.c kernel/monitor.c kernel/design.c kernel/ui.c kernel/gfx.c kernel/gfont_data.c kernel/gfont_inter.c kernel/gui.c
 
 BOOT_OBJ     := $(BIN_DIR)/boot.o
-KERNEL_OBJ   := $(BIN_DIR)/kernel.o $(BIN_DIR)/console.o $(BIN_DIR)/hwinit.o $(BIN_DIR)/interrupts.o $(BIN_DIR)/paging.o $(BIN_DIR)/ramfs.o $(BIN_DIR)/tasks.o $(BIN_DIR)/syscall.o $(BIN_DIR)/gdt.o $(BIN_DIR)/usermode.o $(BIN_DIR)/elf.o $(BIN_DIR)/ramfs_hello.o $(BIN_DIR)/memory.o $(BIN_DIR)/keyboard.o $(BIN_DIR)/log.o $(BIN_DIR)/time.o $(BIN_DIR)/env.o $(BIN_DIR)/vfs.o $(BIN_DIR)/signal.o $(BIN_DIR)/pipe.o $(BIN_DIR)/network.o $(BIN_DIR)/graphics.o $(BIN_DIR)/smp.o $(BIN_DIR)/shell.o $(BIN_DIR)/path.o $(BIN_DIR)/devfs.o $(BIN_DIR)/heap.o $(BIN_DIR)/exec.o $(BIN_DIR)/debug.o $(BIN_DIR)/monitor.o $(BIN_DIR)/design.o $(BIN_DIR)/ui.o $(BIN_DIR)/gfx.o $(BIN_DIR)/gfont_data.o $(BIN_DIR)/gui.o
+KERNEL_OBJ   := $(BIN_DIR)/kernel.o $(BIN_DIR)/console.o $(BIN_DIR)/hwinit.o $(BIN_DIR)/interrupts.o $(BIN_DIR)/paging.o $(BIN_DIR)/ramfs.o $(BIN_DIR)/tasks.o $(BIN_DIR)/syscall.o $(BIN_DIR)/gdt.o $(BIN_DIR)/usermode.o $(BIN_DIR)/elf.o $(BIN_DIR)/ramfs_hello.o $(BIN_DIR)/memory.o $(BIN_DIR)/keyboard.o $(BIN_DIR)/log.o $(BIN_DIR)/time.o $(BIN_DIR)/env.o $(BIN_DIR)/vfs.o $(BIN_DIR)/signal.o $(BIN_DIR)/pipe.o $(BIN_DIR)/network.o $(BIN_DIR)/graphics.o $(BIN_DIR)/smp.o $(BIN_DIR)/shell.o $(BIN_DIR)/path.o $(BIN_DIR)/devfs.o $(BIN_DIR)/heap.o $(BIN_DIR)/exec.o $(BIN_DIR)/debug.o $(BIN_DIR)/monitor.o $(BIN_DIR)/design.o $(BIN_DIR)/ui.o $(BIN_DIR)/gfx.o $(BIN_DIR)/gfont_data.o $(BIN_DIR)/gfont_inter.o $(BIN_DIR)/gui.o
 KERNEL_ELF   := $(BIN_DIR)/kernel.elf
 
 GRUB_CFG_DIR := $(ISO_DIR)/boot/grub
@@ -158,6 +158,9 @@ $(BIN_DIR)/gfx.o: kernel/gfx.c kernel/gfx.h kernel/gfont.h | $(BIN_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BIN_DIR)/gfont_data.o: kernel/gfont_data.c kernel/gfont.h | $(BIN_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BIN_DIR)/gfont_inter.o: kernel/gfont_inter.c kernel/gfont.h | $(BIN_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BIN_DIR)/gui.o: kernel/gui.c kernel/gui.h kernel/gfx.h kernel/gfont.h kernel/gtheme.h kernel/io.h | $(BIN_DIR)

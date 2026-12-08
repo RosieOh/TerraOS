@@ -11,8 +11,8 @@ import sys
 from PIL import Image, ImageDraw, ImageFont
 
 FIRST, LAST = 32, 126
-# (이름, 픽셀 크기, 셀 너비, 셀 높이, 베이스라인 y)
-SIZES = [("16", 16, 10, 20, 15), ("24", 24, 14, 30, 22)]
+# (이름, 픽셀 크기, 셀 너비, 셀 높이, 베이스라인 y) - 터미널 전용 고정폭 한 가지 크기
+SIZES = [("16", 16, 10, 20, 15)]
 
 
 def render(font, ch, cw, chh, base):

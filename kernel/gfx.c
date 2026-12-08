@@ -430,21 +430,27 @@ void gfx_arc(int cx, int cy, int radius, int thick, int start_deg, int sweep_deg
 
 // --- 텍스트 -------------------------------------------------------------------------
 
-int gfx_text_width(const gfont_t* f, const char* s, int spacing) {
-    int n = 0;
-    while (s[n]) ++n;
-    return n ? n * (f->cw + spacing) - spacing : 0;
+// 글리프 한 개의 전진폭 (1/16 px)
+static int adv16(const gfont_t* f, int ch) {
+    if (!f->glyphs) return f->cw * 16;
+    if (ch < f->first || ch > f->last) return 0;
+    return f->glyphs[ch - f->first].adv16;
 }
 
-void gfx_glyph(const gfont_t* f, int x, int y, int ch, uint32_t color, uint32_t alpha) {
-    if (ch < f->first || ch > f->last) return;
-    const uint8_t* bm = f->bits + (ch - f->first) * f->cw * f->ch;
-    for (int j = 0; j < f->ch; ++j) {
+int gfx_text_width(const gfont_t* f, const char* s, int spacing) {
+    int n = 0, a = 0;
+    for (; s[n]; ++n) a += adv16(f, (unsigned char)s[n]) + spacing * 16;
+    return n ? (a - spacing * 16 + 8) / 16 : 0;
+}
+
+// 알파 커버리지 비트맵 한 장을 (x,y) 에 칠한다
+static void blit_alpha(const uint8_t* bm, int bw, int bh, int x, int y, uint32_t color, uint32_t alpha) {
+    for (int j = 0; j < bh; ++j) {
         int py = y + j;
         if ((unsigned)py >= (unsigned)g_h) continue;
         uint32_t* row = g_back + py * g_w;
-        for (int i = 0; i < f->cw; ++i) {
-            uint32_t c = bm[j * f->cw + i];
+        for (int i = 0; i < bw; ++i) {
+            uint32_t c = bm[j * bw + i];
             if (!c) continue;
             int px = x + i;
             if ((unsigned)px >= (unsigned)g_w) continue;
@@ -454,12 +460,25 @@ void gfx_glyph(const gfont_t* f, int x, int y, int ch, uint32_t color, uint32_t 
     }
 }
 
-int gfx_text(const gfont_t* f, int x, int y, const char* s, uint32_t color, uint32_t alpha, int spacing) {
-    for (; *s; ++s) {
-        gfx_glyph(f, x, y, (unsigned char)*s, color, alpha);
-        x += f->cw + spacing;
+// 고정폭: (x,y) = 셀 왼쪽 위.  프로포셔널: (x,y) = 줄 왼쪽 위 (펜 위치), 글리프 하나만 그린다.
+void gfx_glyph(const gfont_t* f, int x, int y, int ch, uint32_t color, uint32_t alpha) {
+    if (ch < f->first || ch > f->last) return;
+    if (f->glyphs) {
+        const gglyph_t* g = &f->glyphs[ch - f->first];
+        if (g->w) blit_alpha(f->pbits + g->off, g->w, g->h, x + g->xo, y + f->baseline + g->yo, color, alpha);
+        return;
     }
-    return x;
+    blit_alpha(f->bits + (ch - f->first) * f->cw * f->ch, f->cw, f->ch, x, y, color, alpha);
+}
+
+// 글자 사이 spacing 픽셀 추가 (음수 가능). 출력 끝 x 좌표 반환.
+int gfx_text(const gfont_t* f, int x, int y, const char* s, uint32_t color, uint32_t alpha, int spacing) {
+    int pen = x * 16;                       // 1/16 px 단위로 누적해 반올림 오차를 줄인다
+    for (; *s; ++s) {
+        gfx_glyph(f, (pen + 8) >> 4, y, (unsigned char)*s, color, alpha);
+        pen += adv16(f, (unsigned char)*s) + spacing * 16;
+    }
+    return (pen + 8) >> 4;
 }
 
 int gfx_text_glow(const gfont_t* f, int x, int y, const char* s, uint32_t color, uint32_t glow,
