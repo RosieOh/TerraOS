@@ -8,7 +8,9 @@ def elf_to_c_array(elf_path, var_name):
         data = f.read()
     
     print(f"// Auto-generated from {elf_path}")
-    print(f"static const unsigned char {var_name}[] = {{")
+    print("#include <stdint.h>")
+    # ramfs.c 가 extern 으로 참조하므로 static 을 쓰지 않는다 (C 에서 const 전역은 외부 링크).
+    print(f"const unsigned char {var_name}[] = {{")
     
     for i in range(0, len(data), 16):
         chunk = data[i:i+16]
@@ -16,7 +18,7 @@ def elf_to_c_array(elf_path, var_name):
         print(f"    {hex_str},")
     
     print(f"}};")
-    print(f"static const uint32_t {var_name}_size = {len(data)};")
+    print(f"const uint32_t {var_name}_size = {len(data)};")
 
 if __name__ == '__main__':
     if len(sys.argv) != 3:

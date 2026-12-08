@@ -3,80 +3,24 @@
 
 #include <stdint.h>
 
-static volatile uint16_t* const VIDEO_MEMORY = (uint16_t*)0xB8000;
-static const int VGA_WIDTH = 80;
-static const int VGA_HEIGHT = 25;
+#include "io.h"
 
-static int cursor_row = 0;
-static int cursor_col = 0;
+// console.c
+uint8_t make_color(uint8_t fg, uint8_t bg);
+void clear_screen(uint8_t color);
+void console_putc(char c, uint8_t color);
+void console_write(const char* s, uint8_t color);
+void console_write_dec(uint32_t value, uint8_t color);
+void console_write_hex(uint32_t value, uint8_t color);
+extern int cursor_row;
+extern int cursor_col;
+void put_char_at(int row, int col, char c, uint8_t color);
 
-// --- 저수준 포트 I/O -------------------------------------------------------
-
-static inline uint8_t inb(uint16_t port) {
-    uint8_t value;
-    __asm__ volatile("inb %1, %0" : "=a"(value) : "Nd"(port));
-    return value;
-}
-
-static inline void outb(uint16_t port, uint8_t value) {
-    __asm__ volatile("outb %0, %1" :: "a"(value), "Nd"(port));
-}
-
-// --- VGA 텍스트 모드 콘솔 --------------------------------------------------
-
-uint8_t make_color(uint8_t fg, uint8_t bg) {
-    return (bg << 4) | (fg & 0x0F);
-}
-
-static uint16_t make_vga_entry(char c, uint8_t color) {
-    return (uint16_t)c | ((uint16_t)color << 8);
-}
-
-static void put_char_at(int row, int col, char c, uint8_t color) {
-    if (row < 0 || row >= VGA_HEIGHT || col < 0 || col >= VGA_WIDTH) {
-        return;
-    }
-    VIDEO_MEMORY[row * VGA_WIDTH + col] = make_vga_entry(c, color);
-}
-
-void clear_screen(uint8_t color) {
-    uint16_t blank = make_vga_entry(' ', color);
-    for (int y = 0; y < VGA_HEIGHT; ++y) {
-        for (int x = 0; x < VGA_WIDTH; ++x) {
-            VIDEO_MEMORY[y * VGA_WIDTH + x] = blank;
-        }
-    }
-    cursor_row = 0;
-    cursor_col = 0;
-}
-
-static void console_newline(void) {
-    cursor_col = 0;
-    ++cursor_row;
-    if (cursor_row >= VGA_HEIGHT) {
-        cursor_row = VGA_HEIGHT - 1;
-        // 아직은 스크롤을 구현하지 않고 마지막 줄에만 계속 쓴다.
-    }
-}
-
-void console_putc(char c, uint8_t color) {
-    if (c == '\n') {
-        console_newline();
-        return;
-    }
-
-    put_char_at(cursor_row, cursor_col, c, color);
-    ++cursor_col;
-    if (cursor_col >= VGA_WIDTH) {
-        console_newline();
-    }
-}
-
-void console_write(const char* s, uint8_t color) {
-    while (*s) {
-        console_putc(*s++, color);
-    }
-}
+// hwinit.c
+extern volatile uint64_t timer_ticks;
+void idt_install(void);
+void pic_remap(void);
+void pit_init(uint32_t frequency);
 
 // --- 간단한 문자열 유틸리티 (표준 라이브러리 없음) ------------------------
 
@@ -93,33 +37,6 @@ static int str_len(const char* s) {
     int n = 0;
     while (*s++) ++n;
     return n;
-}
-
-// 10진수 출력
-void console_write_dec(uint32_t value, uint8_t color) {
-    char buf[16];
-    int i = 0;
-    if (value == 0) {
-        console_putc('0', color);
-        return;
-    }
-    while (value > 0 && i < (int)sizeof(buf)) {
-        buf[i++] = (char)('0' + (value % 10));
-        value /= 10;
-    }
-    while (i-- > 0) {
-        console_putc(buf[i], color);
-    }
-}
-
-// 16진수 출력 (0xXXXXXXXX)
-void console_write_hex(uint32_t value, uint8_t color) {
-    static const char* digits = "0123456789ABCDEF";
-    console_write("0x", color);
-    for (int i = 7; i >= 0; --i) {
-        uint8_t nibble = (value >> (i * 4)) & 0xF;
-        console_putc(digits[nibble], color);
-    }
 }
 
 // --- 키보드 (폴링 기반) ---------------------------------------------------
@@ -205,91 +122,6 @@ static void keyboard_read_line(char* buffer, int max_len, uint8_t color) {
         }
     }
     buffer[len] = '\0';
-}
-
-// --- IDT / PIC / PIT ------------------------------------------------------
-
-struct idt_entry {
-    uint16_t base_low;
-    uint16_t sel;
-    uint8_t  always0;
-    uint8_t  flags;
-    uint16_t base_high;
-} __attribute__((packed));
-
-struct idt_ptr {
-    uint16_t limit;
-    uint32_t base;
-} __attribute__((packed));
-
-static struct idt_entry idt[256];
-static struct idt_ptr   idtp;
-
-extern void isr0(void);
-extern void isr13(void);
-extern void isr14(void);
-extern void isr128(void);  // syscall
-extern void irq0(void);
-extern void irq1(void);
-
-volatile uint64_t timer_ticks = 0;  // time.c에서 접근 필요
-
-static void idt_set_gate(uint8_t num, uint32_t base, uint16_t sel, uint8_t flags) {
-    idt[num].base_low = (uint16_t)(base & 0xFFFF);
-    idt[num].base_high = (uint16_t)((base >> 16) & 0xFFFF);
-    idt[num].sel = sel;
-    idt[num].always0 = 0;
-    idt[num].flags = flags;
-}
-
-static void idt_install(void) {
-    idtp.limit = sizeof(struct idt_entry) * 256 - 1;
-    idtp.base  = (uint32_t)&idt;
-
-    for (int i = 0; i < 256; ++i) {
-        idt_set_gate((uint8_t)i, 0, 0, 0);
-    }
-
-    // 0x08: 커널 코드 세그먼트, 0x8E: present, ring0, 32비트 interrupt gate
-    idt_set_gate(0,  (uint32_t)isr0,  0x08, 0x8E);
-    idt_set_gate(13, (uint32_t)isr13, 0x08, 0x8E);
-    idt_set_gate(14, (uint32_t)isr14, 0x08, 0x8E);
-    
-    // 시스템 콜 인터럽트 (0x80) - 유저 모드에서도 호출 가능하도록 설정
-    // 0xEE: present, ring3, 32비트 interrupt gate (유저 모드에서 호출 가능)
-    idt_set_gate(128, (uint32_t)isr128, 0x08, 0xEE);
-
-    // PIC 리맵 후 IRQ0, IRQ1 (타이머, 키보드)
-    idt_set_gate(32, (uint32_t)irq0, 0x08, 0x8E);
-    idt_set_gate(33, (uint32_t)irq1, 0x08, 0x8E);
-
-    __asm__ volatile("lidt (%0)" :: "r"(&idtp));
-}
-
-static void pic_remap(void) {
-    // PIC 재설정 (표준 시퀀스)
-    uint8_t a1 = inb(0x21);
-    uint8_t a2 = inb(0xA1);
-
-    outb(0x20, 0x11);
-    outb(0xA0, 0x11);
-    outb(0x21, 0x20); // Master offset 0x20
-    outb(0xA1, 0x28); // Slave offset 0x28
-    outb(0x21, 0x04);
-    outb(0xA1, 0x02);
-    outb(0x21, 0x01);
-    outb(0xA1, 0x01);
-
-    // 모든 IRQ 허용 (나중에 마스크 조정 가능)
-    outb(0x21, a1 & ~(1 << 0)); // 타이머(IRQ0) 허용
-    outb(0xA1, a2);
-}
-
-static void pit_init(uint32_t frequency) {
-    uint32_t divisor = 1193180 / frequency;
-    outb(0x43, 0x36);                // 모드 3, 채널 0, LSB/MSB
-    outb(0x40, (uint8_t)(divisor & 0xFF));
-    outb(0x40, (uint8_t)((divisor >> 8) & 0xFF));
 }
 
 // --- Multiboot 메모리 정보 + 간단한 커널 힙 -------------------------------

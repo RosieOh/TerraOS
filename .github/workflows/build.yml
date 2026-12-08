@@ -1,0 +1,30 @@
+name: build
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+jobs:
+  # 베스트 에포트 빌드:
+  # Ubuntu 패키지 저장소에는 i686-elf-gcc 가 없어서(직접 소스 빌드해야 함) 안정적으로
+  # 설치할 수 없다. 대신 gcc-multilib 의 호스트 gcc 를 -m32 -ffreestanding 으로 사용해
+  # make all 이 통과하는지 확인한다. 정식 크로스 툴체인 검증이 아니므로
+  # 실패해도 PR 전체를 막지 않도록 continue-on-error 로 둔다.
+  build-best-effort:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 빌드 도구 설치
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-multilib nasm python3
+
+      - name: make all (호스트 gcc -m32)
+        run: |
+          make all \
+            CC="gcc -fno-pie -fno-stack-protector -fno-asynchronous-unwind-tables" \
+            LD="gcc -no-pie"
