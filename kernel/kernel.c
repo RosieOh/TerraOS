@@ -66,11 +66,13 @@ static const char keymap[128] = {
 // 같은 키를 두 번 읽게 된다. 인터럽트가 켜진 상태에서 hlt 로 쉰다.
 char keyboard_read_char(void) {
     extern int keyboard_read_char_async(char* ch);
+    extern void gui_idle(void);
     char ch;
     for (;;) {
         if (keyboard_read_char_async(&ch)) {
             return ch;
         }
+        gui_idle();   // 그래픽 모드: 커서 깜박임/애니메이션/시계 갱신 (텍스트 모드에선 no-op)
         __asm__ volatile("hlt");
     }
 }
@@ -389,6 +391,12 @@ void kmain(uint32_t multiboot_magic, uint32_t multiboot_info_addr) {
     extern void design_info(const char* message);
     char detail[24];
 
+    // 그래픽 모드(GRUB 이 선형 프레임버퍼를 줬을 때)면 켠다. 아니면 아래 텍스트 모드 TUI 가 그대로 동작.
+    extern int gui_init(uint32_t multiboot_info_addr);
+    if (multiboot_magic == 0x2BADB002) {
+        gui_init(multiboot_info_addr);
+    }
+
     // HUD 프레임 + 애니메이션 부팅 시퀀스. 각 단계는 실제 초기화 직후에 표시한다.
     design_boot_screen();
 
@@ -414,7 +422,7 @@ void kmain(uint32_t multiboot_magic, uint32_t multiboot_info_addr) {
 
     // 간단한 4MiB identity paging 활성화
     paging_init();
-    ui_boot_step("Paging", "4 MiB identity map");
+    ui_boot_step("Paging", "identity map + LFB");
 
     // 키보드 인터럽트 초기화
     extern void keyboard_init(void);

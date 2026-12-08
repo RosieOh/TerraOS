@@ -5,7 +5,8 @@
 ## 📋 목차
 
 - [주요 기능](#주요-기능)
-- [UI (FRIDAY 스타일 HUD)](#ui-friday-스타일-hud)
+- [그래픽 UI (FRIDAY 테마)](#그래픽-ui-friday-테마)
+- [UI (FRIDAY 스타일 HUD, 텍스트 모드 폴백)](#ui-friday-스타일-hud)
 - [알려진 제한](#알려진-제한)
 - [요구사항](#요구사항)
 - [빌드 방법](#빌드-방법)
@@ -41,11 +42,49 @@
 - **시그널**: `signal.c`에 전송/핸들러 코드는 있으나 스케줄러나 `kill` 명령과 연결되어 있지 않습니다.
 - **네트워크**: `network.c`는 소켓 구조체/상수와 소켓 테이블 생성·bind·listen 정도의 골격입니다. NIC 드라이버, 패킷 송수신, TCP/IP 스택은 없습니다.
 - **SMP**: `smp.c`는 약 40줄의 단일 코어 스텁입니다 (`cpu_count = 1`, APIC 초기화 없음, AP 부팅 없음).
-- **그래픽**: `graphics.c`는 플레이스홀더입니다. VBE 정보를 파싱하지 않으며 항상 `initialized = 0`입니다 (VGA 텍스트 모드만 사용).
+- **그래픽(레거시)**: `graphics.c`는 플레이스홀더입니다. 실제 그래픽 모드는 `gfx.c` / `gui.c`가 담당합니다 ([그래픽 UI](#그래픽-ui-friday-테마) 참고).
+
+## 🖥️ 그래픽 UI (FRIDAY 테마)
+
+텍스트 모드 HUD가 "BIOS 같다"는 피드백에 따라, GRUB 멀티부트로 **1024x768x32 선형 프레임버퍼**를 받아 부드러운 데스크톱 느낌의 UI를 그립니다. 프레임버퍼가 없으면 아래의 [텍스트 모드 HUD](#ui-friday-스타일-hud)가 그대로 동작합니다.
+
+| 부팅 애니메이션 (진행 37%) | 부팅 애니메이션 (진행 73%) |
+|---|---|
+| ![boot 1](docs/screenshots/gfx-boot-1.png) | ![boot 2](docs/screenshots/gfx-boot-2.png) |
+
+| 대시보드 (`status` / `hud`) | 셸 (반투명 터미널 창) |
+|---|---|
+| ![dashboard](docs/screenshots/gfx-dashboard.png) | ![shell](docs/screenshots/gfx-shell.png) |
+
+- **프레임버퍼**: `boot/boot.asm` 의 멀티부트 헤더가 1024x768x32 를 요청하고, `kernel/gfx.c` 가 멀티부트 정보 구조체(addr/pitch/width/height/bpp)를 읽습니다. LFB(보통 `0xFD000000`)는 `paging.c` 에서 PSE 4MiB 페이지로 매핑합니다.
+- **메모리 배치**: 백버퍼와 배경 레이어(각 3 MiB)는 물리 32 MiB(`GFX_RESERVED_BASE`)부터 예약합니다. 프레임 할당자(0~4MiB), 힙(커널 끝~+1MiB), 유저 ELF 로드 영역(16MiB~)과 겹치지 않습니다.
+- **렌더러(`gfx.c`)**: 더블 버퍼링 + `rep movsl` 프레젠트, 픽셀/사각형/선(Wu 안티앨리어싱), 알파 블렌딩, 둥근 사각형(안티앨리어싱), 수직/수평 그라데이션, 박스 블러를 가로·세로 프로파일의 곱으로 근사한 그림자/글로우, 안티앨리어싱 호(링). 부동소수점 없이 정수/고정소수점만 사용합니다.
+- **폰트**: JetBrains Mono 를 16px / 24px 의 8비트 알파 비트맵으로 변환해 `kernel/gfont_data.c` 에 넣었습니다 (`tools/gen_font.py`, Pillow는 생성 시에만 필요). 라이선스는 SIL OFL 1.1 이며 [THIRD_PARTY.md](THIRD_PARTY.md) 와 `third_party/JetBrainsMono-OFL.txt` 에 있습니다.
+- **FRIDAY 테마**: 어두운 배경 + 비네트 + 천천히 움직이는 빛과 스캔 라인, 시안(`#00E5FF`) 포인트와 글로우, 둥근 반투명 유리 패널과 부드러운 그림자. 색/치수는 `kernel/gtheme.h` 에 모여 있습니다.
+- **부팅 화면**: 글로우 링 진행바, `TERRA OS` 로고, 서브시스템 줄 페이드인, RTC 기반 인사말. PIT 로 타이밍을 맞추며 약 3초이고 아무 키로 건너뜁니다.
+- **대시보드**: 상단 바(시계/업타임), SYSTEM, MEMORY(부드럽게 움직이는 바), TASKS 패널, 하단 힌트 바. 데이터는 기존 `memory_get_info` / `heap_get_info` / `task_get_info` 를 씁니다.
+- **셸**: 콘솔 출력(`console.c`)을 RAM 섀도 버퍼(80x25 셀)로 돌리고 `gui.c` 가 이 셀을 안티앨리어싱 폰트로 터미널 창에 그립니다. 키보드 입력과 셸 코드는 그대로입니다. CP437 박스 문자는 직접 그립니다.
+- **측정(QEMU TCG, Apple Silicon, 소프트웨어 렌더링)**: 전체 화면 합성 + 프레젠트가 프레임당 약 40ms (**25~26 fps**) 입니다. 매 프레임 배경 복사(3 MiB), 그림자/글로우, 유리 패널, 텍스트를 전부 다시 그리며 더티 렉트 최적화는 아직 없습니다. fps 는 `-debugcon` 으로도 출력됩니다.
+
+### 실행 (그래픽 모드)
+QEMU 의 `-kernel` 직접 로더는 비디오 모드를 설정하지 못하므로, `make run` 은 GRUB ISO 로 부팅합니다.
+```bash
+brew install i686-elf-grub xorriso      # macOS: i686-elf-grub-mkrescue 를 Makefile 이 자동 탐색
+make run                                # make iso + QEMU (-vga std, 1024x768x32)
+make run-text                           # GRUB 없이 -kernel: 텍스트 모드 HUD 폴백
+python3 tools/qemu_shots.py build/terraOS.iso docs/screenshots   # 헤드리스 스크린샷 (Pillow 필요)
+```
+
+### 그래픽 UI 의 알려진 한계
+- 소프트웨어 렌더링이라 QEMU(TCG)에서 약 25 fps 입니다. 더티 렉트/패널 캐시가 없습니다.
+- 프레임버퍼는 UC(PCD|PWT)로 매핑합니다. 실제 하드웨어에서는 PAT 의 Write-Combining 이 더 빠르지만 아직 사용하지 않습니다. 실제 하드웨어에서는 검증하지 못했습니다.
+- 32bpp `0x00RRGGBB` 선형 프레임버퍼만 지원하며, 그 외(또는 RAM 이 부족한 경우)는 텍스트 모드로 폴백합니다. 해상도는 GRUB 이 정해 주는 값을 따릅니다(레이아웃은 1024x768 기준).
+- 셸 명령은 동기적으로 실행되므로 `demo-*` 같은 긴 명령 중에는 화면이 갱신되지 않습니다. 마우스/창 이동은 없습니다 (1~2단계 범위).
+- 한글 등 비 ASCII 글자는 폰트에 없습니다 (0x20~0x7E 만 포함).
 
 ## 🎨 UI (FRIDAY 스타일 HUD)
 
-영화 속 AI 비서 FRIDAY 같은 홀로그램 HUD 느낌을 VGA 텍스트 모드(80x25, 그래픽 모드 없음)만으로 구현했습니다. 시안(cyan) 계열 팔레트와 CP437 박스 문자를 사용합니다.
+프레임버퍼가 없을 때 쓰이는 폴백입니다. 영화 속 AI 비서 FRIDAY 같은 홀로그램 HUD 느낌을 VGA 텍스트 모드(80x25)만으로 구현했습니다. 시안(cyan) 계열 팔레트와 CP437 박스 문자를 사용합니다.
 
 | 부팅 시퀀스 | 셸 |
 |---|---|
@@ -66,7 +105,7 @@
 
 소스에 하드코딩된 한계입니다. 구조적 제약이므로 사용·확장 시 주의하세요.
 
-- **페이징은 4MiB identity map 한 개뿐입니다** (`kernel/paging.c`): 페이지 디렉터리 엔트리 0 하나에 페이지 테이블 하나(1024 × 4KiB)만 연결하며, 모두 Supervisor 전용(User 비트 없음)입니다. 0~4MiB 밖 주소(예: 16MiB에 링크되는 유저 ELF, 4MiB를 넘는 힙)에 접근하면 페이지 폴트가 발생합니다. 프로세스별 주소 공간도 없습니다.
+- **페이징은 identity map 뿐입니다** (`kernel/paging.c`): 0~4MiB 는 4KiB 페이지, 4~48MiB 와 선형 프레임버퍼는 PSE 4MiB 페이지로 매핑하며, 모두 Supervisor 전용(User 비트 없음)입니다. 그 밖의 주소에 접근하면 페이지 폴트가 발생합니다. 프로세스별 주소 공간도 없습니다.
 - **시그널은 `MAX_PROCESSES` = 8 인 정적 배열입니다** (`kernel/signal.c`): `process_signals[8]` 고정 크기이며 PID 8 이상은 `-1`을 반환합니다. 태스크 수 상한(`MAX_TASKS` = 8)과도 맞물려 있습니다.
 - **`demo-coop` / `demo-preempt` 데모는 동작하지 않습니다**: `demo-coop`은 TaskA 종료 후 루프가 멈추고, `demo-preempt`의 컨텍스트 스위치는 예외를 일으킵니다. 이전에는 IRQ 핸들러가 잘못된 인자를 받아 타이머 틱 자체가 처리되지 않아 가려져 있던 문제입니다 (HUD 작업에서 IRQ 인자 전달을 고치며 드러남).
 - 태스크 스택은 4KiB(`STACK_SIZE`)로 고정이고, 파일 디스크립터는 전역 테이블 16개(`MAX_FDS`)입니다.
@@ -81,7 +120,8 @@
 - **Python 3**: 빌드 스크립트용
 
 ### 선택적 도구
-- **GRUB**: ISO 이미지 생성용 (`grub-mkrescue`)
+- **GRUB + xorriso**: ISO 이미지 생성용 (`grub-mkrescue`; Homebrew 는 `i686-elf-grub-mkrescue`). 그래픽 UI 를 보려면 필요합니다.
+- **Pillow**: `tools/gen_font.py` / `tools/qemu_shots.py` 를 쓸 때만 (생성물은 커밋되어 있어 일반 빌드에는 불필요)
 
 ### macOS 설치 예시
 ```bash
@@ -89,7 +129,7 @@
 brew install i686-elf-gcc
 brew install nasm
 brew install qemu
-brew install grub
+brew install i686-elf-grub xorriso   # ISO 생성(그래픽 모드 실행에 필요)
 ```
 
 ### Linux 설치 예시
@@ -133,19 +173,19 @@ make toolchain-info
 
 ## ▶️ 실행 방법
 
-### QEMU로 직접 실행 (권장)
+### GRUB ISO 로 실행 (권장, 그래픽 UI)
 ```bash
 make run
 ```
 
-이 방법은 GRUB 없이 커널을 직접 로드합니다.
+GRUB 이 1024x768x32 프레임버퍼를 설정해 주므로 그래픽 UI 가 켜집니다. (`make run-iso` 는 같은 동작의 별칭)
 
-### ISO 이미지로 실행
+### QEMU 직접 로드 (텍스트 모드 폴백)
 ```bash
-make run-iso
+make run-text
 ```
 
-이 방법은 GRUB 부트로더를 사용하여 ISO 이미지로 부팅합니다.
+GRUB 없이 커널을 직접 로드합니다. QEMU 는 비디오 모드를 설정하지 않으므로 텍스트 모드 HUD 가 동작합니다 (`multiboot knows VBE. we don't` 경고는 정상입니다).
 
 ### 수동 실행
 ```bash
@@ -153,7 +193,7 @@ make run-iso
 qemu-system-i386 -display cocoa -kernel build/bin/kernel.elf
 
 # ISO 이미지 실행
-qemu-system-i386 -display cocoa -cdrom build/terraOS.iso
+qemu-system-i386 -display cocoa -vga std -m 128 -cdrom build/terraOS.iso
 ```
 
 ## 📁 프로젝트 구조
@@ -184,7 +224,11 @@ terraOS/
 │   ├── signal.c       # 시그널 처리
 │   ├── pipe.c         # 파이프
 │   ├── network.c      # 네트워크 스택
-│   ├── graphics.c     # 그래픽 출력
+│   ├── graphics.c     # (레거시 플레이스홀더)
+│   ├── gfx.c / gfx.h  # 프레임버퍼 렌더러 (더블 버퍼, 알파, 둥근 사각형, 그림자, 호)
+│   ├── gfont.h / gfont_data.c # 안티앨리어싱 폰트 (JetBrains Mono, 생성 파일)
+│   ├── gui.c / gui.h  # 그래픽 UI (부팅 애니메이션, 대시보드, 터미널 창)
+│   ├── gtheme.h       # 그래픽 테마 상수
 │   ├── smp.c          # SMP 지원
 │   ├── shell.c        # 쉘 인터프리터
 │   ├── path.c         # 경로 관리
