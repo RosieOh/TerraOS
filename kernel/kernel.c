@@ -3,80 +3,28 @@
 
 #include <stdint.h>
 
-static volatile uint16_t* const VIDEO_MEMORY = (uint16_t*)0xB8000;
-static const int VGA_WIDTH = 80;
-static const int VGA_HEIGHT = 25;
+#include "io.h"
+#include "theme.h"
+#include "ui.h"
 
-static int cursor_row = 0;
-static int cursor_col = 0;
+// console.c
+uint8_t make_color(uint8_t fg, uint8_t bg);
+void clear_screen(uint8_t color);
+void console_putc(char c, uint8_t color);
+void console_write(const char* s, uint8_t color);
+void console_write_dec(uint32_t value, uint8_t color);
+void console_write_hex(uint32_t value, uint8_t color);
+extern int cursor_row;
+extern int cursor_col;
+void put_char_at(int row, int col, char c, uint8_t color);
+int console_backspace(uint8_t color);
+void console_clear_window(uint8_t color);
 
-// --- 저수준 포트 I/O -------------------------------------------------------
-
-static inline uint8_t inb(uint16_t port) {
-    uint8_t value;
-    __asm__ volatile("inb %1, %0" : "=a"(value) : "Nd"(port));
-    return value;
-}
-
-static inline void outb(uint16_t port, uint8_t value) {
-    __asm__ volatile("outb %0, %1" :: "a"(value), "Nd"(port));
-}
-
-// --- VGA 텍스트 모드 콘솔 --------------------------------------------------
-
-uint8_t make_color(uint8_t fg, uint8_t bg) {
-    return (bg << 4) | (fg & 0x0F);
-}
-
-static uint16_t make_vga_entry(char c, uint8_t color) {
-    return (uint16_t)c | ((uint16_t)color << 8);
-}
-
-static void put_char_at(int row, int col, char c, uint8_t color) {
-    if (row < 0 || row >= VGA_HEIGHT || col < 0 || col >= VGA_WIDTH) {
-        return;
-    }
-    VIDEO_MEMORY[row * VGA_WIDTH + col] = make_vga_entry(c, color);
-}
-
-void clear_screen(uint8_t color) {
-    uint16_t blank = make_vga_entry(' ', color);
-    for (int y = 0; y < VGA_HEIGHT; ++y) {
-        for (int x = 0; x < VGA_WIDTH; ++x) {
-            VIDEO_MEMORY[y * VGA_WIDTH + x] = blank;
-        }
-    }
-    cursor_row = 0;
-    cursor_col = 0;
-}
-
-static void console_newline(void) {
-    cursor_col = 0;
-    ++cursor_row;
-    if (cursor_row >= VGA_HEIGHT) {
-        cursor_row = VGA_HEIGHT - 1;
-        // 아직은 스크롤을 구현하지 않고 마지막 줄에만 계속 쓴다.
-    }
-}
-
-void console_putc(char c, uint8_t color) {
-    if (c == '\n') {
-        console_newline();
-        return;
-    }
-
-    put_char_at(cursor_row, cursor_col, c, color);
-    ++cursor_col;
-    if (cursor_col >= VGA_WIDTH) {
-        console_newline();
-    }
-}
-
-void console_write(const char* s, uint8_t color) {
-    while (*s) {
-        console_putc(*s++, color);
-    }
-}
+// hwinit.c
+extern volatile uint64_t timer_ticks;
+void idt_install(void);
+void pic_remap(void);
+void pit_init(uint32_t frequency);
 
 // --- 간단한 문자열 유틸리티 (표준 라이브러리 없음) ------------------------
 
@@ -93,33 +41,6 @@ static int str_len(const char* s) {
     int n = 0;
     while (*s++) ++n;
     return n;
-}
-
-// 10진수 출력
-void console_write_dec(uint32_t value, uint8_t color) {
-    char buf[16];
-    int i = 0;
-    if (value == 0) {
-        console_putc('0', color);
-        return;
-    }
-    while (value > 0 && i < (int)sizeof(buf)) {
-        buf[i++] = (char)('0' + (value % 10));
-        value /= 10;
-    }
-    while (i-- > 0) {
-        console_putc(buf[i], color);
-    }
-}
-
-// 16진수 출력 (0xXXXXXXXX)
-void console_write_hex(uint32_t value, uint8_t color) {
-    static const char* digits = "0123456789ABCDEF";
-    console_write("0x", color);
-    for (int i = 7; i >= 0; --i) {
-        uint8_t nibble = (value >> (i * 4)) & 0xF;
-        console_putc(digits[nibble], color);
-    }
 }
 
 // --- 키보드 (폴링 기반) ---------------------------------------------------
@@ -140,39 +61,17 @@ static const char keymap[128] = {
     // 나머지는 0으로 둔다
 };
 
-// 한 글자를 읽을 때까지 포트 상태를 폴링한다.
+// 한 글자를 읽을 때까지 대기한다.
+// IRQ1 핸들러(keyboard.c)가 스캔코드를 버퍼에 넣으므로 포트를 직접 폴링하면
+// 같은 키를 두 번 읽게 된다. 인터럽트가 켜진 상태에서 hlt 로 쉰다.
 char keyboard_read_char(void) {
-    // 먼저 인터럽트 버퍼에서 읽기 시도
     extern int keyboard_read_char_async(char* ch);
     char ch;
-    if (keyboard_read_char_async(&ch)) {
-        return ch;
-    }
-    
-    // 버퍼가 비어있으면 폴링 (하위 호환성)
     for (;;) {
-        // 상태 레지스터(0x64)의 bit0가 1이면 읽을 수 있음
-        uint8_t status = inb(0x64);
-        if (status & 0x01) {
-            uint8_t scancode = inb(0x60);
-
-            // 키가 올라가는 이벤트(0x80 이상)는 무시
-            if (scancode & 0x80) {
-                continue;
-            }
-
-            if (scancode < sizeof(keymap)) {
-                char ch = keymap[scancode];
-                if (ch != 0) {
-                    return ch;
-                }
-            }
-        }
-        
-        // 인터럽트 버퍼도 다시 확인
         if (keyboard_read_char_async(&ch)) {
             return ch;
         }
+        __asm__ volatile("hlt");
     }
 }
 
@@ -191,10 +90,7 @@ static void keyboard_read_line(char* buffer, int max_len, uint8_t color) {
             if (len > 0) {
                 // 화면 상에서도 한 글자 지우기
                 --len;
-                if (cursor_col > 0) {
-                    --cursor_col;
-                    put_char_at(cursor_row, cursor_col, ' ', color);
-                }
+                console_backspace(color);
             }
             continue;
         }
@@ -205,91 +101,6 @@ static void keyboard_read_line(char* buffer, int max_len, uint8_t color) {
         }
     }
     buffer[len] = '\0';
-}
-
-// --- IDT / PIC / PIT ------------------------------------------------------
-
-struct idt_entry {
-    uint16_t base_low;
-    uint16_t sel;
-    uint8_t  always0;
-    uint8_t  flags;
-    uint16_t base_high;
-} __attribute__((packed));
-
-struct idt_ptr {
-    uint16_t limit;
-    uint32_t base;
-} __attribute__((packed));
-
-static struct idt_entry idt[256];
-static struct idt_ptr   idtp;
-
-extern void isr0(void);
-extern void isr13(void);
-extern void isr14(void);
-extern void isr128(void);  // syscall
-extern void irq0(void);
-extern void irq1(void);
-
-volatile uint64_t timer_ticks = 0;  // time.c에서 접근 필요
-
-static void idt_set_gate(uint8_t num, uint32_t base, uint16_t sel, uint8_t flags) {
-    idt[num].base_low = (uint16_t)(base & 0xFFFF);
-    idt[num].base_high = (uint16_t)((base >> 16) & 0xFFFF);
-    idt[num].sel = sel;
-    idt[num].always0 = 0;
-    idt[num].flags = flags;
-}
-
-static void idt_install(void) {
-    idtp.limit = sizeof(struct idt_entry) * 256 - 1;
-    idtp.base  = (uint32_t)&idt;
-
-    for (int i = 0; i < 256; ++i) {
-        idt_set_gate((uint8_t)i, 0, 0, 0);
-    }
-
-    // 0x08: 커널 코드 세그먼트, 0x8E: present, ring0, 32비트 interrupt gate
-    idt_set_gate(0,  (uint32_t)isr0,  0x08, 0x8E);
-    idt_set_gate(13, (uint32_t)isr13, 0x08, 0x8E);
-    idt_set_gate(14, (uint32_t)isr14, 0x08, 0x8E);
-    
-    // 시스템 콜 인터럽트 (0x80) - 유저 모드에서도 호출 가능하도록 설정
-    // 0xEE: present, ring3, 32비트 interrupt gate (유저 모드에서 호출 가능)
-    idt_set_gate(128, (uint32_t)isr128, 0x08, 0xEE);
-
-    // PIC 리맵 후 IRQ0, IRQ1 (타이머, 키보드)
-    idt_set_gate(32, (uint32_t)irq0, 0x08, 0x8E);
-    idt_set_gate(33, (uint32_t)irq1, 0x08, 0x8E);
-
-    __asm__ volatile("lidt (%0)" :: "r"(&idtp));
-}
-
-static void pic_remap(void) {
-    // PIC 재설정 (표준 시퀀스)
-    uint8_t a1 = inb(0x21);
-    uint8_t a2 = inb(0xA1);
-
-    outb(0x20, 0x11);
-    outb(0xA0, 0x11);
-    outb(0x21, 0x20); // Master offset 0x20
-    outb(0xA1, 0x28); // Slave offset 0x28
-    outb(0x21, 0x04);
-    outb(0xA1, 0x02);
-    outb(0x21, 0x01);
-    outb(0xA1, 0x01);
-
-    // 모든 IRQ 허용 (나중에 마스크 조정 가능)
-    outb(0x21, a1 & ~(1 << 0)); // 타이머(IRQ0) 허용
-    outb(0xA1, a2);
-}
-
-static void pit_init(uint32_t frequency) {
-    uint32_t divisor = 1193180 / frequency;
-    outb(0x43, 0x36);                // 모드 3, 채널 0, LSB/MSB
-    outb(0x40, (uint8_t)(divisor & 0xFF));
-    outb(0x40, (uint8_t)((divisor >> 8) & 0xFF));
 }
 
 // --- Multiboot 메모리 정보 + 간단한 커널 힙 -------------------------------
@@ -311,8 +122,6 @@ static uint32_t heap_curr  = 0;
 static uint32_t heap_size_bytes = 0;
 
 static void mem_init(multiboot_info_t* mb_info) {
-    uint8_t info_color = make_color(0x0F, 0x01);
-
     if (mb_info && (mb_info->flags & 0x1)) {
         total_mem_kb = mb_info->mem_lower + mb_info->mem_upper;
     } else {
@@ -327,15 +136,6 @@ static void mem_init(multiboot_info_t* mb_info) {
     heap_end = heap_start + heap_size_bytes;
     heap_curr = heap_start;
 
-    console_write("Memory info: total=", info_color);
-    console_write_dec(total_mem_kb, info_color);
-    console_write(" KB, kernel_end=", info_color);
-    console_write_hex(kend, info_color);
-    console_write(", heap_start=", info_color);
-    console_write_hex(heap_start, info_color);
-    console_write(", heap_size=", info_color);
-    console_write_dec(heap_size_bytes / 1024, info_color);
-    console_write(" KB\n", info_color);
 }
 
 void* kmalloc(uint32_t size) {
@@ -439,7 +239,7 @@ static int task_add(const char* name, void (*func)(void)) {
 
 // 데모 태스크 A
 static void taskA(void) {
-    uint8_t color = make_color(0x0E, 0x01); // 노란색
+    uint8_t color = ATTR_VALUE;
     console_write("[TaskA #", color);
     console_write_dec(tasks[0].counter, color);
     console_write("] ", color);
@@ -458,7 +258,7 @@ static void taskA(void) {
 
 // 데모 태스크 B
 static void taskB(void) {
-    uint8_t color = make_color(0x0B, 0x01); // 청록색
+    uint8_t color = ATTR_FRAME;
     console_write("[TaskB #", color);
     console_write_dec(tasks[1].counter, color);
     console_write("] ", color);
@@ -527,15 +327,15 @@ void isr_handler(uint32_t int_no, uint32_t err_code) {
     }
     
     // 예외 처리
-    console_write("Exception: ", make_color(0x0C, 0x01));
+    console_write("Exception: ", ATTR_WARN);
     if (int_no == 0) {
-        console_write("Divide by zero\n", make_color(0x0C, 0x01));
+        console_write("Divide by zero\n", ATTR_WARN);
     } else if (int_no == 13) {
         // General protection fault
     } else if (int_no == 14) {
         // Page fault
     } else {
-        console_write("Unknown\n", make_color(0x0C, 0x01));
+        console_write("Unknown\n", ATTR_WARN);
     }
     for (;;) {
         __asm__ volatile("hlt");
@@ -554,9 +354,9 @@ void irq_handler(uint32_t int_no, uint32_t err_code) {
         extern void time_update(void);
         time_update();
         
-        // 너무 자주 찍으면 화면이 망가져서, 간단히 1초마다 한 번 정도만
+        // HUD 헤더(업타임)/상태바는 1초마다 갱신한다.
         if (timer_ticks % 100 == 0) {
-            console_write("[tick] ", make_color(0x0A, 0x01));
+            ui_tick();
         }
         
         // 선점형 멀티태스킹: 타이머 인터럽트마다 스케줄러 호출
@@ -569,100 +369,114 @@ void irq_handler(uint32_t int_no, uint32_t err_code) {
     outb(0x20, 0x20);
 }
 
+// 부팅 시퀀스 상세 문자열용: 10진수 + 접미사
+static const char* fmt_num(char* buf, uint32_t v, const char* suffix) {
+    char tmp[12];
+    int n = 0, p = 0;
+    if (v == 0) tmp[n++] = '0';
+    while (v > 0 && n < 11) { tmp[n++] = (char)('0' + v % 10); v /= 10; }
+    while (n > 0) buf[p++] = tmp[--n];
+    while (*suffix) buf[p++] = *suffix++;
+    buf[p] = '\0';
+    return buf;
+}
+
 // Multiboot 진입점: boot.asm의 _start에서 eax, ebx를 넘겨준다.
 void kmain(uint32_t multiboot_magic, uint32_t multiboot_info_addr) {
-    // 새로운 디자인 시스템 사용
     extern void design_boot_screen(void);
     extern void design_success(const char* message);
     extern void design_warning(const char* message);
     extern void design_info(const char* message);
-    
+    char detail[24];
+
+    // HUD 프레임 + 애니메이션 부팅 시퀀스. 각 단계는 실제 초기화 직후에 표시한다.
     design_boot_screen();
+
+    // GDT 초기화 (유저 모드 세그먼트 포함)
+    gdt_init();
+    ui_boot_step("GDT", "flat 4GiB + ring3");
+
+    idt_install();
+    pic_remap();
+    pit_init(100); // 100Hz
+    __asm__ volatile("sti"); // 인터럽트 활성화 (PIT 기반 지연/업타임에 필요)
+    ui_timer_ready();
+    ui_boot_step("IDT / PIC / PIT", "timer 100Hz");
+
+    // 메모리 / 힙 초기화
+    mem_init((multiboot_info_t*)multiboot_info_addr);
+    ui_boot_step("Memory map", fmt_num(detail, total_mem_kb / 1024, " MiB detected"));
+
+    // 프레임 할당자 초기화
+    extern void frame_init(uint32_t total_memory_kb);
+    frame_init(total_mem_kb);
+    ui_boot_step("Frame allocator", "4 KiB frames");
+
+    // 간단한 4MiB identity paging 활성화
+    paging_init();
+    ui_boot_step("Paging", "4 MiB identity map");
+
+    // 키보드 인터럽트 초기화
+    extern void keyboard_init(void);
+    keyboard_init();
+    ui_boot_step("Keyboard", "IRQ1 PS/2");
+
+    // RAM 디스크 초기화 (ELF 파일 포함)
+    extern void ramfs_init(void);
+    ramfs_init();
+    ui_boot_step("RAMFS", "in-memory files");
+
+    // VFS 초기화
+    extern void vfs_init(void);
+    vfs_init();
+    ui_boot_step("VFS", "mount table");
+
+    // 로깅 / 환경 변수 / 시그널
+    extern void klog_init(void);
+    klog_init();
+    extern void env_init(void);
+    env_init();
+    extern void signal_init(void);
+    signal_init();
+    ui_boot_step("Log / Env / Signals", "ready");
+
+    // 파이프 / 네트워크 / SMP
+    extern void pipe_init(void);
+    pipe_init();
+    extern void network_init(void);
+    network_init();
+    extern void smp_init(void);
+    smp_init();
+    ui_boot_step("Pipes / Net / SMP", "single core");
+
+    // 그래픽(텍스트 모드 유지) / 쉘 / 디바이스 파일 시스템
+    extern void graphics_init(uint32_t multiboot_info_addr);
+    graphics_init(multiboot_info_addr);
+    extern void shell_init(void);
+    shell_init();
+    extern void devfs_init(void);
+    devfs_init();
+    ui_boot_step("Shell / Devfs", "/dev ready");
+
+    // 개선된 힙 초기화
+    extern void heap_init(uint32_t base, uint32_t size);
+    heap_init(heap_start, heap_size_bytes);
+    ui_boot_step("Heap", fmt_num(detail, heap_size_bytes / 1024, " KiB"));
+
+    ui_boot_end();
+    extern void klog_set_echo(int enabled);
+    klog_set_echo(1);   // 부팅 화면이 끝난 뒤부터 로그를 콘솔에도 출력
 
     if (multiboot_magic != 0x2BADB002) {
         design_warning("Invalid multiboot magic!");
     }
-
-    design_info("Setting up GDT, IDT, PIC, PIT timer, paging...");
-
-    // GDT 초기화 (유저 모드 세그먼트 포함)
-    gdt_init();
-    
-    idt_install();
-    pic_remap();
-    pit_init(100); // 100Hz
-
-    // 메모리 / 힙 초기화
-    mem_init((multiboot_info_t*)multiboot_info_addr);
-    
-    // 프레임 할당자 초기화
-    extern void frame_init(uint32_t total_memory_kb);
-    frame_init(total_mem_kb);
-
-    // 간단한 4MiB identity paging 활성화
-    paging_init();
-    
-    // 키보드 인터럽트 초기화
-    extern void keyboard_init(void);
-    keyboard_init();
-    
-    // RAM 디스크 초기화 (ELF 파일 포함)
-    extern void ramfs_init(void);
-    ramfs_init();
-    
-    // VFS 초기화
-    extern void vfs_init(void);
-    vfs_init();
-    
-    // 로깅 시스템 초기화
-    extern void klog_init(void);
-    klog_init();
-    
-    // 환경 변수 초기화
-    extern void env_init(void);
-    env_init();
-    
-    // 시그널 시스템 초기화
-    extern void signal_init(void);
-    signal_init();
-    
-    // 파이프 초기화
-    extern void pipe_init(void);
-    pipe_init();
-    
-    // 네트워크 초기화
-    extern void network_init(void);
-    network_init();
-    
-    // SMP 초기화
-    extern void smp_init(void);
-    smp_init();
-    
-    // 그래픽 초기화
-    extern void graphics_init(uint32_t multiboot_info_addr);
-    graphics_init(multiboot_info_addr);
-    
-    // 쉘 초기화
-    extern void shell_init(void);
-    shell_init();
-    
-    // 디바이스 파일 시스템 초기화
-    extern void devfs_init(void);
-    devfs_init();
-    
-    // 개선된 힙 초기화
-    extern void heap_init(uint32_t base, uint32_t size);
-    heap_init(heap_start, heap_size_bytes);
-
-    __asm__ volatile("sti"); // 인터럽트 활성화
-
-    design_success("System initialized successfully!");
-    design_info("Shell ready. Type 'help' for commands.");
-    console_putc('\n', make_color(0x0F, 0x00));
+    design_success("All subsystems online.");
+    design_info("Type 'help' for commands, 'status' for the HUD.");
+    console_putc('\n', ATTR_TEXT);
 
     char line[80];
 
-    uint8_t default_color = make_color(0x0F, 0x00);
+    uint8_t default_color = ATTR_TEXT;
     
     while (1) {
         extern void design_print_prompt(void);
@@ -670,50 +484,11 @@ void kmain(uint32_t multiboot_magic, uint32_t multiboot_info_addr) {
         keyboard_read_line(line, sizeof(line), default_color);
 
         if (str_eq(line, "help")) {
-            extern void design_print_box(const char* title);
-            extern void design_close_box(void);
-            design_print_box("Available Commands");
-            uint8_t color = make_color(0x0F, 0x00);
-            uint8_t fg_color = color;
-            console_write("  help      - show this help\n", color);
-            console_write("  clear     - clear the screen\n", color);
-            console_write("  echo X    - echo back text X\n", color);
-            console_write("  meminfo   - show basic memory info\n", color);
-            console_write("  alloc     - allocate 64 bytes from kernel heap\n", color);
-            console_write("  ls        - list files in RAMFS\n", color);
-            console_write("  cat F     - print file F from RAMFS\n", color);
-            console_write("  demo-coop  - run cooperative multitasking demo\n", color);
-            console_write("  demo-preempt - run preemptive multitasking demo\n", color);
-            console_write("  demo-usermode - run user mode (Ring 3) demo\n", color);
-            console_write("  ps        - show task list\n", color);
-            console_write("  syscall-test - test system call interface\n", color);
-            console_write("  run FILE  - execute ELF file from RAMFS\n", color);
-            console_write("  memmap    - show memory mapping info\n", color);
-            console_write("  time      - show system uptime\n", color);
-            console_write("  log       - show recent kernel logs\n", color);
-            console_write("  export VAR=value - set environment variable\n", color);
-            console_write("  env       - show all environment variables\n", color);
-            console_write("  mkdir DIR - create directory\n", color);
-            console_write("  rm FILE   - remove file\n", color);
-            console_write("  nice PID VALUE - set process priority\n", color);
-            console_write("  kill PID  - send signal to process\n", color);
-            console_write("  cpuinfo   - show CPU information\n", color);
-            console_write("  jobs      - show background jobs\n", color);
-            console_write("  fg JOB    - bring job to foreground\n", color);
-            console_write("  bg JOB    - run job in background\n", color);
-            console_write("  cd DIR    - change directory\n", color);
-            console_write("  pwd       - print working directory\n", color);
-            console_write("  dev       - list devices in /dev\n", color);
-            console_write("  heapinfo  - show heap allocation info\n", color);
-            console_write("  stacktrace - show stack trace\n", color);
-            console_write("  memdump ADDR SIZE - dump memory\n", color);
-            console_write("  regs      - show register dump\n", color);
-            console_write("  top       - show process monitor\n", color);
-            console_write("  vmstat    - show system statistics\n", fg_color);
-            design_close_box();
+            ui_help_panel();
+        } else if (str_eq(line, "status") || str_eq(line, "hud")) {
+            ui_status_screen();
         } else if (str_eq(line, "clear")) {
-            uint8_t clear_color = make_color(0x00, 0x00);
-            clear_screen(clear_color);
+            console_clear_window(ATTR_TEXT);
         } else if (str_eq(line, "meminfo")) {
             uint8_t color = default_color;
             console_write("Total memory: ", color);
@@ -1043,10 +818,10 @@ void kmain(uint32_t multiboot_magic, uint32_t multiboot_info_addr) {
             extern void design_print_box(const char* title);
             extern void design_close_box(void);
             design_print_box("Files");
-            uint8_t fg = make_color(0x0F, 0x00);
-            uint8_t accent = make_color(0x0B, 0x00);
+            extern void design_box_line_prefix(void);
+            uint8_t fg = ATTR_VALUE;
             for (uint32_t i = 0; i < count; ++i) {
-                console_write("│ ", accent);
+                design_box_line_prefix();
                 console_write(files[i].name, fg);
                 console_write(" (", fg);
                 console_write_dec(files[i].size, fg);
@@ -1103,7 +878,7 @@ void kmain(uint32_t multiboot_magic, uint32_t multiboot_info_addr) {
                 console_putc('\n', color);
             }
         } else if (str_eq(line, "syscall-test")) {
-            uint8_t color = make_color(0x0F, 0x01);
+            uint8_t color = make_color(0x0F, 0x00);
             console_write("Testing system calls...\n", color);
             
             // syscall_handler 직접 호출 (테스트용)

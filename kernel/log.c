@@ -2,6 +2,7 @@
 // 디버깅 및 시스템 정보 기록
 
 #include <stdint.h>
+#include "theme.h"
 
 // 로그 레벨
 typedef enum {
@@ -41,6 +42,13 @@ static void str_copy(char* dest, const char* src, int max_len) {
     dest[i] = '\0';
 }
 
+// 콘솔 에코 여부: HUD 부팅 화면을 어지럽히지 않도록 부팅 중에는 끈다.
+static int klog_echo = 0;
+
+void klog_set_echo(int enabled) {
+    klog_echo = enabled;
+}
+
 // 로그 메시지 기록
 void klog(log_level_t level, const char* message) {
     if (level < current_log_level) return;
@@ -57,13 +65,14 @@ void klog(log_level_t level, const char* message) {
     }
     
     // 콘솔에도 출력 (레벨에 따라 색상 변경)
-    uint8_t color = make_color(0x0F, 0x01);  // 기본 흰색
+    uint8_t color = ATTR_DIM;
     if (level == LOG_WARN) {
-        color = make_color(0x0E, 0x01);  // 노란색
+        color = ATTR_WARN;
     } else if (level == LOG_ERROR) {
-        color = make_color(0x0C, 0x01);  // 빨간색
+        color = ATTR_WARN;
     }
     
+    if (!klog_echo) return;
     console_write("[LOG] ", color);
     console_write(message, color);
     console_putc('\n', color);
