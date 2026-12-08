@@ -73,8 +73,9 @@ brew install grub
 
 ### Linux 설치 예시
 ```bash
-# Ubuntu/Debian
-sudo apt-get install gcc-i686-elf nasm qemu-system-x86 grub-pc-bin
+# Ubuntu/Debian (i686-elf-gcc 패키지는 배포판에 없을 수 있어 소스 빌드가 필요할 수 있음)
+# CI는 대안으로 gcc-multilib 의 호스트 gcc -m32 를 사용합니다 (.github/workflows/build.yml)
+sudo apt-get install nasm qemu-system-x86 grub-pc-bin gcc-multilib
 
 # Arch Linux
 sudo pacman -S gcc-multilib nasm qemu-arch-extra grub
@@ -141,7 +142,10 @@ terraOS/
 ├── boot/              # 부트로더
 │   └── boot.asm       # Multiboot 호환 부트로더
 ├── kernel/            # 커널 소스 코드
-│   ├── kernel.c       # 메인 커널 코드
+│   ├── kernel.c       # 메인 커널 코드 (kmain, 쉘 루프, 메모리 초기화)
+│   ├── console.c      # VGA 콘솔 / 숫자 출력 헬퍼
+│   ├── hwinit.c       # IDT / PIC / PIT 초기화
+│   ├── io.h           # 포트 I/O (inb/outb)
 │   ├── interrupts.asm # 인터럽트 핸들러
 │   ├── paging.c       # 페이징 관리
 │   ├── tasks.c        # 태스크 스케줄링
@@ -178,6 +182,8 @@ terraOS/
 ├── build/             # 빌드 출력 (자동 생성)
 │   ├── bin/           # 오브젝트 파일 및 커널 ELF
 │   └── iso/           # ISO 이미지 파일
+├── .github/workflows/ # CI (best-effort 빌드)
+├── LICENSE            # MIT
 ├── Makefile           # 메인 빌드 파일
 ├── README.md          # 이 파일
 └── .gitignore         # Git 무시 파일
@@ -277,7 +283,7 @@ terraOS 쉘에서 사용할 수 있는 명령어:
 
 ## 📄 라이선스
 
-이 프로젝트의 라이선스는 명시되지 않았습니다. 사용 시 주의하세요.
+MIT 라이선스입니다. 자세한 내용은 [LICENSE](LICENSE)를 참고하세요.
 
 ## 🤝 기여
 
