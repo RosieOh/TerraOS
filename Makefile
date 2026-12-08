@@ -15,12 +15,14 @@ CFLAGS       := -std=gnu99 -ffreestanding -O2 -Wall -Wextra -m32
 LDFLAGS      := -ffreestanding -O2 -nostdlib -m32 -Wl,-T,kernel/linker.ld
 
 QEMU         := qemu-system-i386
+# grub-mkrescue 이름은 배포판마다 다르다 (Homebrew: i686-elf-grub-mkrescue)
+GRUB_MKRESCUE := $(firstword $(shell command -v grub-mkrescue i686-elf-grub-mkrescue grub2-mkrescue 2>/dev/null) grub-mkrescue)
 
 BOOT_SRCS    := boot/boot.asm
-KERNEL_SRCS  := kernel/kernel.c kernel/console.c kernel/hwinit.c kernel/interrupts.asm kernel/paging.c kernel/ramfs.c kernel/tasks.c kernel/syscall.c kernel/gdt.c kernel/usermode.asm kernel/elf.c kernel/ramfs_hello.c kernel/memory.c kernel/keyboard.c kernel/log.c kernel/time.c kernel/env.c kernel/vfs.c kernel/signal.c kernel/pipe.c kernel/network.c kernel/graphics.c kernel/smp.c kernel/shell.c kernel/path.c kernel/devfs.c kernel/heap.c kernel/exec.c kernel/debug.c kernel/monitor.c kernel/design.c kernel/ui.c
+KERNEL_SRCS  := kernel/kernel.c kernel/console.c kernel/hwinit.c kernel/interrupts.asm kernel/paging.c kernel/ramfs.c kernel/tasks.c kernel/syscall.c kernel/gdt.c kernel/usermode.asm kernel/elf.c kernel/ramfs_hello.c kernel/memory.c kernel/keyboard.c kernel/log.c kernel/time.c kernel/env.c kernel/vfs.c kernel/signal.c kernel/pipe.c kernel/network.c kernel/graphics.c kernel/smp.c kernel/shell.c kernel/path.c kernel/devfs.c kernel/heap.c kernel/exec.c kernel/debug.c kernel/monitor.c kernel/design.c kernel/ui.c kernel/gfx.c kernel/gfont_data.c kernel/gui.c
 
 BOOT_OBJ     := $(BIN_DIR)/boot.o
-KERNEL_OBJ   := $(BIN_DIR)/kernel.o $(BIN_DIR)/console.o $(BIN_DIR)/hwinit.o $(BIN_DIR)/interrupts.o $(BIN_DIR)/paging.o $(BIN_DIR)/ramfs.o $(BIN_DIR)/tasks.o $(BIN_DIR)/syscall.o $(BIN_DIR)/gdt.o $(BIN_DIR)/usermode.o $(BIN_DIR)/elf.o $(BIN_DIR)/ramfs_hello.o $(BIN_DIR)/memory.o $(BIN_DIR)/keyboard.o $(BIN_DIR)/log.o $(BIN_DIR)/time.o $(BIN_DIR)/env.o $(BIN_DIR)/vfs.o $(BIN_DIR)/signal.o $(BIN_DIR)/pipe.o $(BIN_DIR)/network.o $(BIN_DIR)/graphics.o $(BIN_DIR)/smp.o $(BIN_DIR)/shell.o $(BIN_DIR)/path.o $(BIN_DIR)/devfs.o $(BIN_DIR)/heap.o $(BIN_DIR)/exec.o $(BIN_DIR)/debug.o $(BIN_DIR)/monitor.o $(BIN_DIR)/design.o $(BIN_DIR)/ui.o
+KERNEL_OBJ   := $(BIN_DIR)/kernel.o $(BIN_DIR)/console.o $(BIN_DIR)/hwinit.o $(BIN_DIR)/interrupts.o $(BIN_DIR)/paging.o $(BIN_DIR)/ramfs.o $(BIN_DIR)/tasks.o $(BIN_DIR)/syscall.o $(BIN_DIR)/gdt.o $(BIN_DIR)/usermode.o $(BIN_DIR)/elf.o $(BIN_DIR)/ramfs_hello.o $(BIN_DIR)/memory.o $(BIN_DIR)/keyboard.o $(BIN_DIR)/log.o $(BIN_DIR)/time.o $(BIN_DIR)/env.o $(BIN_DIR)/vfs.o $(BIN_DIR)/signal.o $(BIN_DIR)/pipe.o $(BIN_DIR)/network.o $(BIN_DIR)/graphics.o $(BIN_DIR)/smp.o $(BIN_DIR)/shell.o $(BIN_DIR)/path.o $(BIN_DIR)/devfs.o $(BIN_DIR)/heap.o $(BIN_DIR)/exec.o $(BIN_DIR)/debug.o $(BIN_DIR)/monitor.o $(BIN_DIR)/design.o $(BIN_DIR)/ui.o $(BIN_DIR)/gfx.o $(BIN_DIR)/gfont_data.o $(BIN_DIR)/gui.o
 KERNEL_ELF   := $(BIN_DIR)/kernel.elf
 
 GRUB_CFG_DIR := $(ISO_DIR)/boot/grub
@@ -30,7 +32,7 @@ ISO_IMAGE    := $(BUILD_DIR)/$(TARGET).iso
 USER_HELLO_ELF := $(USER_DIR)/hello.elf
 USER_HELLO_C := kernel/ramfs_hello.c
 
-.PHONY: all run run-iso iso clean distclean toolchain-info user-programs
+.PHONY: all run run-iso run-text iso clean distclean toolchain-info user-programs
 
 # 기본은 GRUB 없이도 바로 QEMU에 커널을 올려서 테스트할 수 있도록
 all: user-programs $(KERNEL_ELF)
@@ -152,11 +154,21 @@ $(BIN_DIR)/design.o: kernel/design.c kernel/theme.h | $(BIN_DIR)
 $(BIN_DIR)/ui.o: kernel/ui.c kernel/ui.h kernel/theme.h kernel/io.h | $(BIN_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
+$(BIN_DIR)/gfx.o: kernel/gfx.c kernel/gfx.h kernel/gfont.h | $(BIN_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BIN_DIR)/gfont_data.o: kernel/gfont_data.c kernel/gfont.h | $(BIN_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BIN_DIR)/gui.o: kernel/gui.c kernel/gui.h kernel/gfx.h kernel/gfont.h kernel/gtheme.h kernel/io.h | $(BIN_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
 $(KERNEL_ELF): $(BOOT_OBJ) $(KERNEL_OBJ) | user-programs
 	$(LD) $(LDFLAGS) $(BOOT_OBJ) $(KERNEL_OBJ) -o $@
 
 $(GRUB_CFG): | $(ISO_DIR)
 	@echo "set timeout=0"                       >  $(GRUB_CFG)
+	@echo "insmod all_video"                   >> $(GRUB_CFG)
 	@echo "set default=0"                      >> $(GRUB_CFG)
 	@echo ""                                   >> $(GRUB_CFG)
 	@echo "menuentry \"terraOS\" {"           >> $(GRUB_CFG)
@@ -166,19 +178,21 @@ $(GRUB_CFG): | $(ISO_DIR)
 
 $(ISO_IMAGE): $(KERNEL_ELF) $(GRUB_CFG)
 	cp $(KERNEL_ELF) $(ISO_DIR)/boot/kernel.elf
-	grub-mkrescue -o $(ISO_IMAGE) $(ISO_DIR)
+	$(GRUB_MKRESCUE) -o $(ISO_IMAGE) $(ISO_DIR)
 
 iso: $(ISO_IMAGE)
 
-# GRUB/ISO 없이, QEMU가 multiboot 커널을 직접 로드하게 하는 실행 방법
-# macOS Homebrew QEMU는 보통 cocoa 디스플레이를 사용하므로, -display cocoa 로 명시
-# 창 크기는 QEMU 창을 직접 리사이즈하거나, 필요하면 -full-screen 옵션을 추가해서 전체 화면 사용 가능
-run: $(KERNEL_ELF)
-	$(QEMU) -display cocoa -kernel $(KERNEL_ELF)
+# 기본 실행: GRUB ISO 로 부팅한다. GRUB 이 1024x768x32 선형 프레임버퍼를 설정해 주므로
+# 그래픽 UI(FRIDAY 테마)가 켜진다. (QEMU 의 -kernel 직접 로더는 비디오 모드를 설정하지 못한다.)
+run: $(ISO_IMAGE)
+	$(QEMU) -display cocoa -vga std -m 128 -cdrom $(ISO_IMAGE)
 
-# GRUB ISO를 이용해 부팅하고 싶을 때 사용할 별도 실행 타겟
-run-iso: $(ISO_IMAGE)
-	$(QEMU) -display cocoa -cdrom $(ISO_IMAGE)
+# run-iso 는 run 의 별칭 (이전 이름 유지)
+run-iso: run
+
+# GRUB 없이 QEMU 가 multiboot 커널을 직접 로드: 프레임버퍼가 없으므로 텍스트 모드 TUI 폴백이 동작한다.
+run-text: $(KERNEL_ELF)
+	$(QEMU) -display cocoa -kernel $(KERNEL_ELF)
 
 clean:
 	rm -rf $(BIN_DIR)
