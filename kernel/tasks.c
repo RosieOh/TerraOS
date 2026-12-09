@@ -1,17 +1,19 @@
-// kernel/tasks.c - 선점형 멀티태스킹 (Preemptive Multitasking)
-// 타이머 인터럽트 기반 태스크 스위칭
+// kernel/tasks.c - 멀티태스킹 (협력형 + 타이머 선점형) 과 유저 모드 태스크
+//
+// 구조:
+//  - 태스크마다 16KiB 커널 스택을 가진다. 부팅 스레드(kmain, 쉘)는 tasks[0] 으로 "입양"되며 idle 겸 대기 태스크다.
+//  - 전환은 context_switch_stack() 하나로 한다: callee-saved 레지스터를 현재 스택에 저장하고 esp 를 바꾼다.
+//    선점은 IRQ0 핸들러 안에서 schedule() 이 같은 함수를 호출하는 것뿐이라, 인터럽트 프레임은 그 태스크의
+//    스택에 그대로 남고 다시 선택되면 핸들러가 이어서 iret 한다.
+//  - 새 태스크의 첫 진입(task_start)은 IRQ 경로를 거치지 않으므로 거기서 sti 한다. (EOI 는 irq_handler 가
+//    schedule() 호출 전에 보낸다 - 안 그러면 새 태스크로 넘어가 버린 뒤 PIC 가 막힌다.)
+//  - 유저 태스크는 task_start 에서 enter_usermode() 로 iret 한다. 전환 때마다 TSS.esp0 를 그 태스크의 커널 스택
+//    꼭대기로 바꿔서 Ring 3 에서 들어오는 인터럽트/예외/int 0x80 이 자기 스택에서 처리되게 한다.
 
 #include <stdint.h>
 #include "theme.h"
+#include "tasks.h"
 
-// 태스크 컨텍스트 구조체 (레지스터 저장용)
-typedef struct {
-    uint32_t edi, esi, ebp, esp, ebx, edx, ecx, eax;  // pusha로 저장되는 레지스터
-    uint32_t eip;  // 명시적으로 저장
-    uint32_t eflags;
-} task_context_t;
-
-// 태스크 상태
 typedef enum {
     TASK_STATE_READY = 0,
     TASK_STATE_RUNNING = 1,
@@ -19,328 +21,271 @@ typedef enum {
     TASK_STATE_DONE = 3
 } task_state_t;
 
-// 태스크 구조체
-typedef struct task {
-    const char*     name;
-    void            (*entry)(void);  // 태스크 진입점 함수
-    uint32_t        stack_top;       // 스택 상단 주소
-    uint32_t        stack_size;      // 스택 크기
-    task_context_t  context;         // 레지스터 저장 공간
-    task_state_t    state;
-    uint32_t        pid;             // 프로세스 ID
-    int             priority;        // 우선순위 (nice 값, 낮을수록 높은 우선순위)
-    struct task*    next;            // 링크드 리스트
-} task_t;
+struct task {
+    const char*  name;
+    void         (*entry)(void);
+    uint8_t*     kstack;        // kmalloc 한 커널 스택 (부팅 태스크는 0)
+    uint32_t     kstack_top;
+    uint32_t     saved_esp;
+    task_state_t state;
+    uint32_t     pid;
+    int          priority;
+    int          is_user;
+    uint32_t     user_entry, user_esp;
+    int          exit_code;
+    int          fault_vector;  // 0 = 정상 종료, 아니면 Ring 3 에서 발생한 예외 번호
+};
 
-#define MAX_TASKS 8
-#define STACK_SIZE 4096  // 4KB 스택
+#define MAX_TASKS   8
+#define KSTACK_SIZE 16384
 
 static task_t tasks[MAX_TASKS];
-static int num_tasks = 0;
+static int num_tasks = 0;               // 사용한 슬롯의 최대 개수 (슬롯은 재사용된다)
 static task_t* current_task = 0;
-static task_t* idle_task = 0;
 static int preemptive_enabled = 0;
+static volatile uint32_t switch_count = 0;
 
-// 외부 함수 선언
-extern void context_switch(task_context_t* from, task_context_t* to);
-extern void task_entry_wrapper(void);
+extern void context_switch_stack(uint32_t* save_esp, uint32_t new_esp);
 extern void enter_usermode(uint32_t entry_point, uint32_t stack_pointer);
-
-// kmalloc 선언 (kernel.c에서)
 extern void* kmalloc(uint32_t size);
-
-// 간단한 콘솔 출력 함수들 (kernel.c에서)
+extern void kfree(void* ptr);
 extern void console_write(const char* s, uint8_t color);
 extern void console_write_dec(uint32_t value, uint8_t color);
-extern void console_putc(char c, uint8_t color);
 extern uint8_t make_color(uint8_t fg, uint8_t bg);
+extern void gui_idle(void);
 
-// 태스크 생성 (커널 모드)
-task_t* task_create(const char* name, void (*entry)(void)) {
-    if (num_tasks >= MAX_TASKS) return 0;
-    
-    task_t* task = &tasks[num_tasks];
-    task->name = name;
-    task->entry = entry;
-    task->state = TASK_STATE_READY;
-    task->pid = num_tasks;
-    task->priority = 0;  // 기본 우선순위
-    task->next = 0;
-    
-    // 스택 할당 (4KB)
-    void* stack = kmalloc(STACK_SIZE);
-    if (!stack) return 0;
-    
-    task->stack_top = (uint32_t)stack + STACK_SIZE;
-    task->stack_size = STACK_SIZE;
-    
-    // 스택 초기화: 태스크가 처음 실행될 때 pop할 값들 설정
-    // 스택은 높은 주소에서 낮은 주소로 자라므로, stack_top에서 시작
-    uint32_t* stack_ptr = (uint32_t*)(task->stack_top);
-    
-    // 스택에 push할 값들 (역순으로)
-    *--stack_ptr = 0x202;  // EFLAGS (IF=1, IOPL=0)
-    *--stack_ptr = (uint32_t)task_entry_wrapper;  // EIP (태스크 진입점)
-    *--stack_ptr = 0;  // EAX
-    *--stack_ptr = 0;  // ECX
-    *--stack_ptr = 0;  // EDX
-    *--stack_ptr = 0;  // EBX
-    *--stack_ptr = 0;  // ESP (나중에 실제 스택 포인터로 설정)
-    *--stack_ptr = 0;  // EBP
-    *--stack_ptr = 0;  // ESI
-    *--stack_ptr = 0;  // EDI
-    
-    // 컨텍스트의 ESP를 초기화된 스택 포인터로 설정
-    task->context.esp = (uint32_t)stack_ptr;
-    task->context.eip = (uint32_t)task_entry_wrapper;
-    task->context.eflags = 0x202;
-    
-    // 링크드 리스트 연결
-    if (num_tasks > 0) {
-        tasks[num_tasks - 1].next = task;
-    }
-    
-    ++num_tasks;
-    return task;
+static inline uint32_t irq_save(void) {
+    uint32_t f;
+    __asm__ volatile("pushf; pop %0; cli" : "=r"(f) :: "memory");
+    return f;
+}
+static inline void irq_restore(uint32_t f) {
+    if (f & 0x200) __asm__ volatile("sti" ::: "memory");
 }
 
-// 유저 모드 진입 래퍼 (전역 함수)
-static void usermode_entry_wrapper(void) {
-    if (current_task && current_task->entry) {
-        // 유저 모드로 전환
-        enter_usermode((uint32_t)current_task->entry, current_task->stack_top);
-    }
+// 부팅 스레드를 tasks[0] 으로 등록 (최초 1회)
+static void tasks_boot_init(void) {
+    if (current_task) return;
+    tasks[0].name = "kmain";
+    tasks[0].state = TASK_STATE_RUNNING;
+    tasks[0].pid = 0;
+    num_tasks = 1;
+    current_task = &tasks[0];
 }
 
-// 유저 모드 태스크 생성
-task_t* task_create_usermode(const char* name, void (*entry)(void)) {
-    task_t* task = task_create(name, entry);
-    if (!task) return 0;
-    
-    // 컨텍스트의 EIP를 유저 모드 진입 래퍼로 변경
-    task->context.eip = (uint32_t)usermode_entry_wrapper;
-    
-    // 스택도 다시 설정
-    uint32_t* stack_ptr = (uint32_t*)(task->stack_top);
-    *--stack_ptr = 0x202;  // EFLAGS
-    *--stack_ptr = (uint32_t)usermode_entry_wrapper;  // EIP
-    *--stack_ptr = 0;  // EAX
-    *--stack_ptr = 0;  // ECX
-    *--stack_ptr = 0;  // EDX
-    *--stack_ptr = 0;  // EBX
-    *--stack_ptr = 0;  // ESP
-    *--stack_ptr = 0;  // EBP
-    *--stack_ptr = 0;  // ESI
-    *--stack_ptr = 0;  // EDI
-    task->context.esp = (uint32_t)stack_ptr;
-    
-    return task;
-}
-
-// 태스크 진입점 래퍼 구현 (C에서 직접 호출)
-static void task_entry_wrapper_impl(void) {
-    if (current_task && current_task->entry) {
-        current_task->entry();
-    }
-    // 태스크가 종료되면 상태를 DONE으로 변경
-    if (current_task) {
-        current_task->state = TASK_STATE_DONE;
-    }
-    // 무한 루프로 대기 (나중에 스케줄러가 처리)
-    for (;;) {
-        __asm__ volatile("hlt");
-    }
-}
-
-// 어셈블리 래퍼가 호출할 함수
-void task_entry_wrapper(void) {
-    task_entry_wrapper_impl();
-}
-
-// 스케줄러: 다음 태스크 선택 (우선순위 기반)
-static task_t* scheduler_next(void) {
-    if (num_tasks == 0) return idle_task;
-    
-    task_t* start = current_task ? current_task->next : &tasks[0];
-    if (!start) start = &tasks[0];
-    
-    task_t* best_task = 0;
-    int best_priority = 1000;  // 높은 숫자 = 낮은 우선순위
-    task_t* task = start;
-    int attempts = 0;
-    
-    // READY 또는 RUNNING 상태인 태스크 중 우선순위가 가장 높은 것 찾기
-    do {
-        if ((task->state == TASK_STATE_READY || task->state == TASK_STATE_RUNNING) &&
-            task->priority < best_priority) {
-            best_task = task;
-            best_priority = task->priority;
+// 끝난 태스크의 커널 스택 회수 (현재 스택은 건드리지 않는다)
+static void reap_done_tasks(void) {
+    for (int i = 1; i < num_tasks; ++i) {
+        if (tasks[i].state == TASK_STATE_DONE && &tasks[i] != current_task && tasks[i].kstack) {
+            kfree(tasks[i].kstack);
+            tasks[i].kstack = 0;
         }
-        task = task->next ? task->next : &tasks[0];
-        ++attempts;
-    } while (attempts < num_tasks);
-    
-    if (best_task) return best_task;
-    
-    // 모든 태스크가 종료되었으면 idle_task 반환
-    return idle_task;
+    }
 }
 
-// 태스크 우선순위 설정 (nice 값)
+static void task_start(void) {
+    __asm__ volatile("sti");
+    task_t* t = current_task;
+    if (t->is_user) {
+        enter_usermode(t->user_entry, t->user_esp);     // 돌아오지 않는다
+    } else if (t->entry) {
+        t->entry();
+    }
+    task_exit_current();
+    for (;;) __asm__ volatile("hlt");
+}
+
+static task_t* task_alloc_slot(void) {
+    tasks_boot_init();
+    reap_done_tasks();
+    for (int i = 1; i < num_tasks; ++i) {
+        if (tasks[i].state == TASK_STATE_DONE && !tasks[i].kstack) return &tasks[i];
+    }
+    if (num_tasks >= MAX_TASKS) return 0;
+    return &tasks[num_tasks++];
+}
+
+static task_t* task_create_common(const char* name, void (*entry)(void), int is_user,
+                                  uint32_t user_entry, uint32_t user_stack) {
+    uint32_t fl = irq_save();
+    task_t* t = task_alloc_slot();
+    if (!t) { irq_restore(fl); return 0; }
+    uint8_t* stack = (uint8_t*)kmalloc(KSTACK_SIZE);
+    if (!stack) { t->state = TASK_STATE_DONE; irq_restore(fl); return 0; }
+
+    uint32_t pid = (uint32_t)(t - tasks);
+    t->name = name;
+    t->entry = entry;
+    t->kstack = stack;
+    t->kstack_top = ((uint32_t)stack + KSTACK_SIZE) & ~0xFu;
+    t->pid = pid;
+    t->priority = 0;
+    t->is_user = is_user;
+    t->user_entry = user_entry;
+    t->user_esp = user_stack;
+    t->exit_code = 0;
+    t->fault_vector = 0;
+
+    // 초기 스택: context_switch_stack 이 pop 4번 + ret 하면 task_start 로 들어간다.
+    uint32_t* sp = (uint32_t*)t->kstack_top;
+    *--sp = 0;                          // task_start 의 가짜 리턴 주소
+    *--sp = (uint32_t)task_start;       // ret 목적지
+    *--sp = 0;                          // ebp
+    *--sp = 0;                          // ebx
+    *--sp = 0;                          // esi
+    *--sp = 0;                          // edi
+    t->saved_esp = (uint32_t)sp;
+    t->state = TASK_STATE_READY;
+    irq_restore(fl);
+    return t;
+}
+
+task_t* task_create(const char* name, void (*entry)(void)) {
+    return task_create_common(name, entry, 0, 0, 0);
+}
+
+task_t* task_create_user(const char* name, uint32_t user_entry, uint32_t user_stack) {
+    return task_create_common(name, 0, 1, user_entry, user_stack);
+}
+
+// 다음에 실행할 태스크: 현재 다음 슬롯부터 한 바퀴 돌며 우선순위(낮을수록 우선)가 가장 높은 실행 가능 태스크.
+// 동순위면 가장 먼저 만나는 것(라운드 로빈). 실행 가능한 게 없으면 부팅 태스크(idle).
+static task_t* pick_next(void) {
+    task_t* best = 0;
+    int best_prio = 1000;
+    int start = (int)(current_task - tasks);
+    for (int k = 1; k <= num_tasks; ++k) {
+        task_t* t = &tasks[(start + k) % num_tasks];
+        if ((t->state == TASK_STATE_READY || t->state == TASK_STATE_RUNNING) && t->priority < best_prio) {
+            best = t;
+            best_prio = t->priority;
+        }
+    }
+    return best ? best : &tasks[0];
+}
+
+// 인터럽트가 꺼진 상태에서 호출
+static void switch_to(task_t* next) {
+    task_t* prev = current_task;
+    if (next == prev) return;
+    if (prev->state == TASK_STATE_RUNNING) prev->state = TASK_STATE_READY;
+    next->state = TASK_STATE_RUNNING;
+    current_task = next;
+    if (next->kstack_top) tss_set_kernel_stack(next->kstack_top);
+    ++switch_count;
+    context_switch_stack(&prev->saved_esp, next->saved_esp);
+}
+
+// 타이머 IRQ 에서 호출 (EOI 는 이미 보낸 뒤)
+void schedule(void) {
+    if (!preemptive_enabled || !current_task) return;
+    switch_to(pick_next());
+}
+
+void task_yield(void) {
+    if (!current_task) return;
+    uint32_t fl = irq_save();
+    switch_to(pick_next());
+    irq_restore(fl);
+}
+
+void preemptive_enable(void)  { tasks_boot_init(); preemptive_enabled = 1; }
+void preemptive_disable(void) { preemptive_enabled = 0; }
+void preemptive_init(void)    { tasks_boot_init(); reap_done_tasks(); }
+
 void task_set_priority(uint32_t pid, int nice) {
     for (int i = 0; i < num_tasks; ++i) {
         if (tasks[i].pid == pid) {
-            // nice 값 범위: -20 ~ 19 (리눅스 표준)
             if (nice < -20) nice = -20;
             if (nice > 19) nice = 19;
-            tasks[i].priority = nice + 20;  // 0~39로 변환 (낮을수록 높은 우선순위)
+            tasks[i].priority = nice + 20;
             return;
         }
     }
 }
 
-// 컨텍스트 스위칭 (타이머 인터럽트에서 호출)
-void schedule(void) {
-    if (!preemptive_enabled || num_tasks == 0) return;
-    
-    task_t* next = scheduler_next();
-    if (!next || next == current_task) return;
-    
-    task_t* prev = current_task;
-    current_task = next;
-    
-    if (prev) {
-        prev->state = TASK_STATE_READY;
-    }
-    next->state = TASK_STATE_RUNNING;
-    
-    // 시그널 처리
-    extern void signal_process(uint32_t pid);
-    signal_process(next->pid);
-    
-    // 컨텍스트 스위칭 (어셈블리 함수 호출)
-    if (prev) {
-        context_switch(&prev->context, &next->context);
-    } else {
-        // 첫 번째 태스크 시작
-        __asm__ volatile(
-            "mov %0, %%esp\n"
-            "popa\n"
-            "pop %%gs\n"
-            "pop %%fs\n"
-            "pop %%es\n"
-            "pop %%ds\n"
-            "iret\n"
-            :: "r"(next->context.esp)
-        );
-    }
-}
-
-// 선점형 멀티태스킹 초기화
-void preemptive_init(void) {
-    num_tasks = 0;
-    current_task = 0;
-    preemptive_enabled = 0;
-    
-    // Idle 태스크 생성 (모든 태스크가 종료되었을 때 실행)
-    idle_task = task_create("idle", 0);
-    if (idle_task) {
-        idle_task->state = TASK_STATE_RUNNING;
-    }
-}
-
-// 선점형 멀티태스킹 활성화
-void preemptive_enable(void) {
-    preemptive_enabled = 1;
-}
-
-// 선점형 멀티태스킹 비활성화
-void preemptive_disable(void) {
-    preemptive_enabled = 0;
-}
-
-// 현재 태스크 종료
 void task_exit_current(void) {
-    if (current_task) {
-        current_task->state = TASK_STATE_DONE;
-    }
+    if (!current_task || current_task == &tasks[0]) return;   // 부팅 태스크(쉘)는 종료하지 않는다
+    uint32_t fl = irq_save();
+    (void)fl;
+    current_task->state = TASK_STATE_DONE;
+    switch_to(pick_next());
+    for (;;) __asm__ volatile("hlt");       // 다시 스케줄될 일 없음
 }
 
-// 현재 태스크를 SLEEPING 상태로 변경
+void task_set_exit_code(int code) {
+    if (current_task) current_task->exit_code = code;
+}
+
+void task_kill_current(int fault_vector) {
+    if (current_task && current_task != &tasks[0]) {
+        current_task->fault_vector = fault_vector;
+        current_task->exit_code = -fault_vector;
+    }
+    task_exit_current();
+}
+
+const char* task_current_name(void) { return current_task && current_task->name ? current_task->name : "?"; }
+int task_current_is_user(void) { return current_task && current_task->is_user; }
+uint32_t task_pid(const task_t* t) { return t ? t->pid : 0; }
+uint32_t task_switch_count(void) { return switch_count; }
+
+int task_get_result(const task_t* t, int* exit_code, int* fault_vector) {
+    if (!t || t->state != TASK_STATE_DONE) return 0;
+    if (exit_code) *exit_code = t->exit_code;
+    if (fault_vector) *fault_vector = t->fault_vector;
+    return 1;
+}
+
 void task_sleep_current(void) {
-    if (current_task) {
+    if (current_task && current_task != &tasks[0]) {
         current_task->state = TASK_STATE_SLEEPING;
+        task_yield();
     }
 }
 
-// 현재 프로세스 ID 반환
 uint32_t task_get_current_pid(void) {
-    if (current_task) {
-        return current_task->pid;
+    return current_task ? current_task->pid : 0;
+}
+
+// fork 는 지원하지 않는다: 커널 스택에 절대 주소 포인터가 있어 단순 복사로는 동작하지 않고,
+// 프로세스별 주소 공간도 없다. (이전 구현은 스택을 거꾸로 복사해 항상 망가진 태스크를 만들었다.)
+uint32_t task_fork_current_pid(void) {
+    return (uint32_t)-1;
+}
+
+// 부팅 태스크가 자식(tasks[1..])이 모두 끝날 때까지 기다린다.
+// 협력형: 매번 양보한다. 선점형: 화면(GUI)을 갱신하면서 hlt 로 타이머를 기다린다.
+static int live_children(void) {
+    for (int i = 1; i < num_tasks; ++i) {
+        if (tasks[i].state != TASK_STATE_DONE) return 1;
     }
     return 0;
 }
 
-// 현재 태스크 복제 (fork) - PID 반환
-uint32_t task_fork_current_pid(void) {
-    if (!current_task || num_tasks >= MAX_TASKS) {
-        return (uint32_t)-1;
+void task_wait_children(int cooperative) {
+    while (live_children()) {
+        if (cooperative) {
+            task_yield();
+        } else {
+            gui_idle();
+            __asm__ volatile("sti; hlt");
+        }
     }
-    
-    task_t* parent = current_task;
-    task_t* child = &tasks[num_tasks];
-    
-    // 기본 정보 복사
-    child->name = parent->name;
-    child->entry = parent->entry;
-    child->state = TASK_STATE_READY;
-    child->pid = num_tasks;
-    child->next = 0;
-    
-    // 스택 할당
-    void* stack = kmalloc(STACK_SIZE);
-    if (!stack) return (uint32_t)-1;
-    
-    child->stack_top = (uint32_t)stack + STACK_SIZE;
-    child->stack_size = STACK_SIZE;
-    
-    // 부모의 스택 내용 복사
-    uint32_t* parent_stack = (uint32_t*)parent->stack_top;
-    uint32_t* child_stack = (uint32_t*)child->stack_top;
-    uint32_t stack_bytes = STACK_SIZE;
-    
-    // 스택 복사 (역순으로)
-    for (uint32_t i = 0; i < stack_bytes / 4; ++i) {
-        child_stack[-i] = parent_stack[-i];
-    }
-    
-    // 컨텍스트 복사
-    child->context = parent->context;
-    child->context.esp = child->stack_top - (parent->stack_top - parent->context.esp);
-    
-    // 링크드 리스트 연결
-    if (num_tasks > 0) {
-        tasks[num_tasks - 1].next = child;
-    }
-    
-    ++num_tasks;
-    return child->pid;
 }
 
-// 현재 태스크 정보 출력
 void task_print_info(void) {
     extern void monitor_task_table(void);
     console_write("TASKS\n", ATTR_FRAME);
     monitor_task_table();
 }
 
-// HUD/모니터용 조회 API
-int task_get_count(void) {
-    return num_tasks;
-}
+// 모니터/HUD 가 "kernel shell" 행을 따로 그리므로 부팅 태스크(tasks[0])는 목록에서 뺀다.
+int task_get_count(void) { return num_tasks > 0 ? num_tasks - 1 : 0; }
 
 int task_get_info(int idx, const char** name, uint32_t* pid, int* state, int* prio) {
-    if (idx < 0 || idx >= num_tasks) return 0;
+    ++idx;
+    if (idx < 1 || idx >= num_tasks) return 0;
     if (name) *name = tasks[idx].name;
     if (pid) *pid = tasks[idx].pid;
     if (state) *state = (int)tasks[idx].state;
@@ -348,104 +293,118 @@ int task_get_info(int idx, const char** name, uint32_t* pid, int* state, int* pr
     return 1;
 }
 
-// 데모 태스크 함수들
-void preemptive_taskA(void) {
-    uint8_t color = ATTR_VALUE;
-    for (int i = 0; i < 20; ++i) {
-        console_write("[TaskA #", color);
-        console_write_dec(i, color);
-        console_write("]\n", color);
-        
-        // 짧은 딜레이 (타이머 인터럽트가 발생하도록)
-        for (volatile int j = 0; j < 100000; ++j);
-    }
-    console_write("TaskA finished!\n", color);
+// ---------------------------------------------------------------------------
+// 데모 (쉘 `demo-coop`, `demo-preempt`) — selftest 도 같은 함수를 쓴다.
+// 출력 순서를 order[] 에 기록해 두고 끝에서 검증한 뒤 "COOP OK" / "PREEMPT OK" 를 낸다.
+// ---------------------------------------------------------------------------
+
+#define DEMO_TASKS 3
+#define COOP_ROUNDS 6
+#define PREEMPT_ROUNDS 8
+#define ORDER_MAX 64
+
+extern volatile uint64_t timer_ticks;
+static char demo_order[ORDER_MAX];
+static volatile int demo_order_n = 0;
+static const char demo_ids[DEMO_TASKS] = {'A', 'B', 'C'};
+
+static void demo_say(int who, uint32_t n, uint8_t color) {
+    uint32_t fl = irq_save();       // 출력 한 줄이 중간에 선점되어 섞이지 않게
+    console_write("[Task", color);
+    char id[2] = { demo_ids[who], 0 };
+    console_write(id, color);
+    console_write(" #", color);
+    console_write_dec(n, color);
+    console_write("] ", color);
+    if (demo_order_n < ORDER_MAX) demo_order[demo_order_n++] = demo_ids[who];
+    irq_restore(fl);
 }
 
-void preemptive_taskB(void) {
-    uint8_t color = ATTR_FRAME;
-    for (int i = 0; i < 20; ++i) {
-        console_write("[TaskB #", color);
-        console_write_dec(i, color);
-        console_write("]\n", color);
-        
-        // 짧은 딜레이
-        for (volatile int j = 0; j < 100000; ++j);
+static void coop_body(int who) {
+    for (uint32_t i = 0; i < COOP_ROUNDS; ++i) {
+        demo_say(who, i, who == 0 ? ATTR_VALUE : who == 1 ? ATTR_FRAME : ATTR_TEXT);
+        task_yield();
     }
-    console_write("TaskB finished!\n", color);
 }
+static void coop_taskA(void) { coop_body(0); }
+static void coop_taskB(void) { coop_body(1); }
+static void coop_taskC(void) { coop_body(2); }
 
-// 선점형 멀티태스킹 데모
-void run_preemptive_demo(void) {
+static void preempt_body(int who) {
+    for (uint32_t i = 0; i < PREEMPT_ROUNDS; ++i) {
+        demo_say(who, i, who == 0 ? ATTR_VALUE : who == 1 ? ATTR_FRAME : ATTR_TEXT);
+        // 양보하지 않고 약 1.5틱 동안 바쁘게 돈다: 타이머 선점이 없으면 다른 태스크는 절대 실행되지 못한다.
+        uint64_t until = timer_ticks + 2;
+        while (timer_ticks < until) { }
+    }
+}
+static void preempt_taskA(void) { preempt_body(0); }
+static void preempt_taskB(void) { preempt_body(1); }
+static void preempt_taskC(void) { preempt_body(2); }
+
+static void demo_report(const char* title, int expect_total, int alternating_check, const char* ok_marker) {
     uint8_t color = make_color(0x0F, 0x00);
-    
-    console_write("\n=== Preemptive Multitasking Demo ===\n", color);
-    console_write("Two tasks will run preemptively via timer interrupts.\n", color);
-    console_write("Each task will run 20 iterations.\n\n", color);
-    
-    preemptive_init();
-    
-    task_create("TaskA", preemptive_taskA);
-    task_create("TaskB", preemptive_taskB);
-    
-    preemptive_enable();
-    
-    // 첫 번째 태스크 시작
-    current_task = scheduler_next();
-    if (current_task) {
-        current_task->state = TASK_STATE_RUNNING;
-        // 첫 태스크는 직접 시작 (나중에 스케줄러가 전환)
-        console_write("Starting preemptive multitasking...\n", color);
-        console_write("(Tasks will switch automatically via timer interrupts)\n\n", color);
+    int counts[DEMO_TASKS] = {0, 0, 0};
+    int changes = 0;
+    for (int i = 0; i < demo_order_n; ++i) {
+        for (int k = 0; k < DEMO_TASKS; ++k) if (demo_order[i] == demo_ids[k]) ++counts[k];
+        if (i > 0 && demo_order[i] != demo_order[i - 1]) ++changes;
     }
-}
-
-// 유저 모드 데모 태스크
-void usermode_demo_task(void) {
-    // 유저 모드에서 시스템 콜 사용
-    // 인라인 어셈블리로 int 0x80 호출
-    const char* msg = "Hello from user mode!\n";
-    uint32_t len = 21;
-    
-    __asm__ volatile(
-        "int $0x80"
-        :
-        : "a"(1),      // SYS_WRITE
-          "b"(1),      // fd (stdout)
-          "c"((uint32_t)msg),  // buf
-          "d"(len)     // len
-    );
-    
-    // 종료
-    __asm__ volatile(
-        "int $0x80"
-        :
-        : "a"(3),      // SYS_EXIT
-          "b"(0)       // status
-    );
-}
-
-// 유저 모드 데모
-void run_usermode_demo(void) {
-    uint8_t color = make_color(0x0F, 0x00);
-    
-    console_write("\n=== User Mode Demo ===\n", color);
-    console_write("Creating a task that runs in user mode (Ring 3).\n", color);
-    console_write("The task will use system calls to print a message.\n\n", color);
-    
-    preemptive_init();
-    
-    // 유저 모드 태스크 생성
-    task_t* task = task_create_usermode("UserTask", usermode_demo_task);
-    if (task) {
-        console_write("User mode task created. Starting...\n", color);
-        preemptive_enable();
-        
-        // 첫 태스크 시작
-        current_task = task;
-        current_task->state = TASK_STATE_RUNNING;
+    int ok = (demo_order_n == expect_total);
+    for (int k = 0; k < DEMO_TASKS; ++k) if (counts[k] != expect_total / DEMO_TASKS) ok = 0;
+    if (alternating_check) {
+        // 협력형은 A B C A B C ... 로 정확히 번갈아야 한다
+        for (int i = 0; i < demo_order_n; ++i) if (demo_order[i] != demo_ids[i % DEMO_TASKS]) ok = 0;
     } else {
-        console_write("Failed to create user mode task.\n", color);
+        // 선점형은 한 태스크가 몰아서 끝나지 않고 계속 교대해야 한다 (전체 출력의 절반 이상이 이전과 다른 태스크)
+        if (changes < expect_total / 2) ok = 0;
     }
+    console_write("\n", color);
+    console_write(title, color);
+    console_write(": ", color);
+    console_write_dec((uint32_t)demo_order_n, color);
+    console_write(" lines, ", color);
+    console_write_dec((uint32_t)changes, color);
+    console_write(" task changes, switches=", color);
+    console_write_dec(switch_count, color);
+    console_write("\n", color);
+    console_write(ok ? ok_marker : "DEMO FAILED", ok ? ATTR_VALUE : ATTR_WARN);
+    console_write("\n", color);
 }
 
+int run_coop_demo(void) {
+    uint8_t color = make_color(0x0F, 0x00);
+    console_write("\n=== Cooperative Multitasking Demo ===\n", color);
+    console_write("Three tasks yield() to each other; the order must be strictly A B C.\n\n", color);
+
+    preemptive_init();
+    preemptive_disable();
+    demo_order_n = 0;
+    uint32_t sw0 = switch_count;
+    if (!task_create("TaskA", coop_taskA) || !task_create("TaskB", coop_taskB) || !task_create("TaskC", coop_taskC)) {
+        console_write("task_create failed\n", ATTR_WARN);
+        return -1;
+    }
+    task_wait_children(1);
+    (void)sw0;
+    demo_report("coop", DEMO_TASKS * COOP_ROUNDS, 1, "COOP OK");
+    return 0;
+}
+
+int run_preemptive_demo(void) {
+    uint8_t color = make_color(0x0F, 0x00);
+    console_write("\n=== Preemptive Multitasking Demo ===\n", color);
+    console_write("Three tasks never yield; the timer (100Hz) preempts them round-robin.\n\n", color);
+
+    preemptive_init();
+    demo_order_n = 0;
+    if (!task_create("TaskA", preempt_taskA) || !task_create("TaskB", preempt_taskB) || !task_create("TaskC", preempt_taskC)) {
+        console_write("task_create failed\n", ATTR_WARN);
+        return -1;
+    }
+    preemptive_enable();
+    task_wait_children(0);
+    preemptive_disable();
+    demo_report("preempt", DEMO_TASKS * PREEMPT_ROUNDS, 0, "PREEMPT OK");
+    return 0;
+}
