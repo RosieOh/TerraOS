@@ -178,138 +178,11 @@ extern int ramfs_read(const char* name, const char** out_data, uint32_t* out_siz
 // --- 선점형 멀티태스킹 (tasks.c에서) ----------------------------------------
 
 extern void schedule(void);
-extern void run_preemptive_demo(void);
+extern int run_preemptive_demo(void);
 extern void task_print_info(void);
 
-// --- 협력형 멀티태스킹 (Cooperative Multitasking) --------------------------
-
-typedef enum {
-    TASK_STATE_READY,
-    TASK_STATE_RUNNING,
-    TASK_STATE_DONE
-} task_state_t;
-
-typedef struct {
-    const char*     name;
-    void            (*func)(void);
-    uint32_t        counter;
-    task_state_t    state;
-} coop_task_t;
-
-#define MAX_TASKS 8
-static coop_task_t tasks[MAX_TASKS];
-static int num_tasks = 0;
-static int current_task_idx = -1;
-static int coop_demo_running = 0;
-
-// yield() - 현재 태스크가 제어권을 반환
-static void yield(void) {
-    if (!coop_demo_running) return;
-    
-    // 다음 태스크로 전환
-    int next_idx = (current_task_idx + 1) % num_tasks;
-    while (tasks[next_idx].state == TASK_STATE_DONE) {
-        next_idx = (next_idx + 1) % num_tasks;
-        // 모든 태스크가 끝났는지 확인
-        int all_done = 1;
-        for (int i = 0; i < num_tasks; ++i) {
-            if (tasks[i].state != TASK_STATE_DONE) {
-                all_done = 0;
-                break;
-            }
-        }
-        if (all_done) {
-            coop_demo_running = 0;
-            return;
-        }
-    }
-    
-    current_task_idx = next_idx;
-}
-
-// 태스크 추가
-static int task_add(const char* name, void (*func)(void)) {
-    if (num_tasks >= MAX_TASKS) return 0;
-    
-    tasks[num_tasks].name = name;
-    tasks[num_tasks].func = func;
-    tasks[num_tasks].counter = 0;
-    tasks[num_tasks].state = TASK_STATE_READY;
-    ++num_tasks;
-    return 1;
-}
-
-// 데모 태스크 A
-static void taskA(void) {
-    uint8_t color = ATTR_VALUE;
-    console_write("[TaskA #", color);
-    console_write_dec(tasks[0].counter, color);
-    console_write("] ", color);
-    
-    ++tasks[0].counter;
-    
-    // 10번 실행 후 종료
-    if (tasks[0].counter >= 10) {
-        tasks[0].state = TASK_STATE_DONE;
-        console_write("TaskA finished!\n", color);
-        return;
-    }
-    
-    yield(); // 제어권 반환
-}
-
-// 데모 태스크 B
-static void taskB(void) {
-    uint8_t color = ATTR_FRAME;
-    console_write("[TaskB #", color);
-    console_write_dec(tasks[1].counter, color);
-    console_write("] ", color);
-    
-    ++tasks[1].counter;
-    
-    // 10번 실행 후 종료
-    if (tasks[1].counter >= 10) {
-        tasks[1].state = TASK_STATE_DONE;
-        console_write("TaskB finished!\n", color);
-        return;
-    }
-    
-    yield(); // 제어권 반환
-}
-
-// 협력형 멀티태스킹 데모 실행
-void run_coop_demo(void) {
-    uint8_t color = make_color(0x0F, 0x00);
-    
-    // 태스크 초기화
-    num_tasks = 0;
-    current_task_idx = -1;
-    
-    task_add("TaskA", taskA);
-    task_add("TaskB", taskB);
-    
-    console_write("\n=== Cooperative Multitasking Demo ===\n", color);
-    console_write("Two tasks will run cooperatively, yielding control to each other.\n", color);
-    console_write("Each task will run 10 times, then finish.\n\n", color);
-    
-    coop_demo_running = 1;
-    current_task_idx = 0;
-    
-    // 태스크 루프 실행
-    while (coop_demo_running) {
-        if (current_task_idx >= 0 && current_task_idx < num_tasks) {
-            coop_task_t* task = &tasks[current_task_idx];
-            if (task->state == TASK_STATE_READY || task->state == TASK_STATE_RUNNING) {
-                task->state = TASK_STATE_RUNNING;
-                task->func(); // 태스크 실행 (내부에서 yield() 호출)
-            }
-        } else {
-            coop_demo_running = 0;
-        }
-    }
-    
-    console_write("\n=== Demo finished ===\n", color);
-}
+// --- 협력형 멀티태스킹 데모는 tasks.c 로 옮겼다 (태스크별 스택 + task_yield 로 실제 전환) ---
+extern int run_coop_demo(void);
 
 // 시스템 콜 핸들러 (syscall.c에서)
 extern uint32_t syscall_handler(uint32_t syscall_num, uint32_t arg1, uint32_t arg2, uint32_t arg3);
@@ -320,27 +193,66 @@ uint32_t syscall_handler_c(uint32_t syscall_num, uint32_t arg1, uint32_t arg2, u
 }
 
 // ISR/IRQ 공통 C 핸들러
-void isr_handler(uint32_t int_no, uint32_t err_code) {
+
+// interrupts.asm 의 ISR 스텁이 저장한 레지스터 프레임 (스택 낮은 주소 -> 높은 주소 순)
+typedef struct {
+    uint32_t gs, fs, es, ds;
+    uint32_t edi, esi, ebp, esp_dummy, ebx, edx, ecx, eax;
+    uint32_t int_no, err_code;
+    uint32_t eip, cs, eflags;
+    uint32_t user_esp, user_ss;     // Ring 3 에서 왔을 때만 유효
+} isr_frame_t;
+
+extern void serial_write(const char* s);
+extern void task_kill_current(int fault_vector);
+extern const char* task_current_name(void);
+
+static void fault_report(const char* who, const isr_frame_t* f, int is_user) {
+    uint32_t cr2 = 0;
+    if (f->int_no == 14) __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
+    console_write("\n[fault] ", ATTR_WARN);
+    console_write(who, ATTR_WARN);
+    console_write(is_user ? " (ring3) vector=" : " (ring0) vector=", ATTR_WARN);
+    console_write_dec(f->int_no, ATTR_WARN);
+    console_write(" err=", ATTR_WARN);
+    console_write_hex(f->err_code, ATTR_WARN);
+    console_write(" eip=", ATTR_WARN);
+    console_write_hex(f->eip, ATTR_WARN);
+    if (f->int_no == 14) {
+        console_write(" cr2=", ATTR_WARN);
+        console_write_hex(cr2, ATTR_WARN);
+    }
+    console_write("\n", ATTR_WARN);
+}
+
+void isr_handler(uint32_t int_no, uint32_t err_code, isr_frame_t* frame) {
     (void)err_code;
-    
+
     // 시스템 콜은 어셈블리에서 직접 처리하므로 여기서는 처리하지 않음
     if (int_no == 128) {
         return;
     }
-    
-    // 예외 처리
-    console_write("Exception: ", ATTR_WARN);
+
+    // Ring 3 에서 난 예외: 그 태스크만 죽이고 커널은 계속 돈다 (돌아오지 않음)
+    if ((frame->cs & 3) == 3) {
+        fault_report(task_current_name(), frame, 1);
+        console_write("[fault] user task killed, kernel continues\n", ATTR_WARN);
+        task_kill_current((int)int_no);
+    }
+
+    // 커널 모드 예외는 복구할 수 없다
+    fault_report("kernel", frame, 0);
     if (int_no == 0) {
-        console_write("Divide by zero\n", ATTR_WARN);
+        console_write("Exception: Divide by zero\n", ATTR_WARN);
     } else if (int_no == 13) {
-        // General protection fault
+        console_write("Exception: General protection fault\n", ATTR_WARN);
     } else if (int_no == 14) {
-        // Page fault
+        console_write("Exception: Page fault\n", ATTR_WARN);
     } else {
-        console_write("Unknown\n", ATTR_WARN);
+        console_write("Exception: other\n", ATTR_WARN);
     }
     for (;;) {
-        __asm__ volatile("hlt");
+        __asm__ volatile("cli; hlt");
     }
 }
 
@@ -349,6 +261,12 @@ extern void keyboard_irq_handler(void);
 
 void irq_handler(uint32_t int_no, uint32_t err_code) {
     (void)err_code;
+
+    // EOI (End of interrupt) 를 핸들러 일을 하기 전에 보낸다. schedule() 이 다른 태스크로 넘어가면
+    // 이 함수는 한참 뒤에야 돌아오거나(새 태스크는 아예 이 경로를 거치지 않는다) 하므로 마지막에 보내면 PIC 가 막힌다.
+    // 슬레이브 PIC 의 IRQ(8~15, 벡터 40~47)는 슬레이브에도 먼저 EOI 를 보낸다(마우스 IRQ12).
+    if (int_no >= 40 && int_no < 48) outb(0xA0, 0x20);
+    outb(0x20, 0x20);
 
     if (int_no == 32) { // 타이머
         ++timer_ticks;
@@ -361,7 +279,7 @@ void irq_handler(uint32_t int_no, uint32_t err_code) {
             ui_tick();
         }
         
-        // 선점형 멀티태스킹: 타이머 인터럽트마다 스케줄러 호출
+        // 선점형 멀티태스킹: 타이머 인터럽트마다 스케줄러 호출 (다른 태스크로 전환될 수 있음)
         schedule();
     } else if (int_no == 33) {
         keyboard_irq_handler();
@@ -369,10 +287,6 @@ void irq_handler(uint32_t int_no, uint32_t err_code) {
         extern void mouse_irq_handler(void);
         mouse_irq_handler();
     }
-
-    // EOI (End of interrupt): 슬레이브 PIC 의 IRQ(8~15, 벡터 40~47)는 슬레이브에도 먼저 보낸다
-    if (int_no >= 40 && int_no < 48) outb(0xA0, 0x20);
-    outb(0x20, 0x20);
 }
 
 // 부팅 시퀀스 상세 문자열용: 10진수 + 접미사
@@ -404,9 +318,12 @@ void kmain(uint32_t multiboot_magic, uint32_t multiboot_info_addr) {
     // HUD 프레임 + 애니메이션 부팅 시퀀스. 각 단계는 실제 초기화 직후에 표시한다.
     design_boot_screen();
 
-    // GDT 초기화 (유저 모드 세그먼트 포함)
+    extern void serial_init(void);
+    serial_init();   // 콘솔 출력을 COM1 으로 미러링 (QEMU -serial 로그 / CI 스모크 테스트)
+
+    // GDT 초기화 (유저 모드 세그먼트 + TSS)
     gdt_init();
-    ui_boot_step("GDT", "flat 4GiB + ring3");
+    ui_boot_step("GDT", "flat 4GiB + ring3 + TSS");
 
     idt_install();
     pic_remap();
@@ -491,6 +408,10 @@ void kmain(uint32_t multiboot_magic, uint32_t multiboot_info_addr) {
     design_success("All subsystems online.");
     design_info("Type 'help' for commands, 'status' for the HUD.");
     console_putc('\n', ATTR_TEXT);
+
+    // 커널 커맨드라인에 "selftest" 가 있으면 멀티태스킹/유저 모드 자가 점검을 돌리고 시리얼에 마커를 남긴다 (CI 스모크 테스트)
+    extern void selftest_maybe_run(uint32_t magic, uint32_t mbi);
+    selftest_maybe_run(multiboot_magic, multiboot_info_addr);
 
     char line[80];
 
@@ -881,7 +802,7 @@ void kmain(uint32_t multiboot_magic, uint32_t multiboot_info_addr) {
         } else if (str_eq(line, "demo-preempt")) {
             run_preemptive_demo();
         } else if (str_eq(line, "demo-usermode")) {
-            extern void run_usermode_demo(void);
+            extern int run_usermode_demo(void);
             run_usermode_demo();
         } else if (str_eq(line, "ps")) {
             task_print_info();

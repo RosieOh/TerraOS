@@ -1,35 +1,33 @@
-; kernel/usermode.asm - 유저 모드 진입 함수
+; kernel/usermode.asm - 유저 모드(Ring 3) 진입
+;
+; void enter_usermode(uint32_t entry_point, uint32_t user_stack)
+; iret 프레임(스택 위에서 아래로: EIP, CS, EFLAGS, ESP, SS)을 만들어 Ring 3 으로 넘어간다.
+; 선택자는 RPL=3 이어야 한다: 유저 코드 0x18|3 = 0x1B, 유저 데이터 0x20|3 = 0x23.
 
 BITS 32
 
-; 유저 모드로 전환하는 함수
-; void enter_usermode(uint32_t entry_point, uint32_t stack_pointer)
 global enter_usermode
 enter_usermode:
-    ; 스택에서 인자 읽기
-    mov eax, [esp + 4]  ; entry_point
-    mov ebx, [esp + 8]  ; stack_pointer
-    
-    ; 유저 모드 세그먼트 선택자
-    ; 0x18 = 유저 코드 세그먼트 (Ring 3)
-    ; 0x20 = 유저 데이터 세그먼트 (Ring 3)
-    mov ecx, 0x20  ; 유저 데이터 세그먼트
-    
-    ; 인터럽트 플래그 설정 (Ring 3에서 인터럽트 허용)
-    push 0x200     ; EFLAGS (IF=1)
-    push 0x18      ; 유저 코드 세그먼트
-    push eax       ; EIP (진입점)
-    
-    ; 유저 모드 스택 설정
-    push ecx       ; SS (유저 데이터 세그먼트)
-    push ebx       ; ESP (유저 스택 포인터)
-    
-    ; 세그먼트 레지스터 설정
-    mov ds, ecx
-    mov es, ecx
-    mov fs, ecx
-    mov gs, ecx
-    
-    ; IRET으로 유저 모드로 전환
-    iretd
+    mov eax, [esp + 4]      ; entry_point
+    mov ebx, [esp + 8]      ; user stack pointer
 
+    cli
+    mov cx, 0x23
+    mov ds, cx
+    mov es, cx
+    mov fs, cx
+    mov gs, cx
+
+    push dword 0x23         ; SS
+    push ebx                ; ESP
+    push dword 0x202        ; EFLAGS: IF=1, IOPL=0
+    push dword 0x1B         ; CS
+    push eax                ; EIP
+    xor eax, eax
+    xor ebx, ebx
+    xor ecx, ecx
+    xor edx, edx
+    xor esi, esi
+    xor edi, edi
+    xor ebp, ebp
+    iretd

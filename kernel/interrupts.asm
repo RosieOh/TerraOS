@@ -26,10 +26,11 @@ isr%1:
 
     ; C 핸들러 인자(int_no, err_code)를 cdecl 순서로 다시 push 한다.
     ; 스택 상단은 세그먼트/pusha 저장분이라, 인자를 직접 넘기지 않으면 쓰레기 값이 전달된다.
-    push dword [esp + 52]   ; err_code
-    push dword [esp + 52]   ; int_no
+    push esp                ; 3번째 인자: 저장된 레지스터 프레임 포인터 (Ring 3 에서 온 예외 판별용)
+    push dword [esp + 56]   ; err_code
+    push dword [esp + 56]   ; int_no
     call isr_handler
-    add esp, 8
+    add esp, 12
 
     pop gs
     pop fs
@@ -60,10 +61,11 @@ isr%1:
 
     ; C 핸들러 인자(int_no, err_code)를 cdecl 순서로 다시 push 한다.
     ; 스택 상단은 세그먼트/pusha 저장분이라, 인자를 직접 넘기지 않으면 쓰레기 값이 전달된다.
-    push dword [esp + 52]   ; err_code
-    push dword [esp + 52]   ; int_no
+    push esp                ; 3번째 인자: 저장된 레지스터 프레임 포인터 (Ring 3 에서 온 예외 판별용)
+    push dword [esp + 56]   ; err_code
+    push dword [esp + 56]   ; int_no
     call isr_handler
-    add esp, 8
+    add esp, 12
 
     pop gs
     pop fs
@@ -110,6 +112,9 @@ irq%1:
 
 ; 예시로 0(division by zero), 13(GPF), 14(page fault)만 정의
 ISR_NOERR 0
+ISR_NOERR 6
+ISR_ERR   8
+ISR_ERR   12
 ISR_ERR   13
 ISR_ERR   14
 
@@ -133,10 +138,12 @@ isr128:
 
     ; 시스템 콜 핸들러 호출 (레지스터 값 전달)
     ; EAX = syscall 번호, EBX = arg1, ECX = arg2, EDX = arg3
-    push edx            ; arg3
-    push ecx            ; arg2
-    push ebx            ; arg1
-    push eax            ; syscall 번호
+    ; 위의 `mov ax, 0x10` 이 사용자 eax/ecx 를 망가뜨리므로 pusha 로 저장해 둔 값을 읽어 넘긴다.
+    ; (pusha 오프셋: ebx +32, edx +36, ecx +40, eax +44. push 할 때마다 esp 가 4씩 내려간다.)
+    push dword [esp + 36]   ; arg3 (edx)
+    push dword [esp + 44]   ; arg2 (ecx)
+    push dword [esp + 40]   ; arg1 (ebx)
+    push dword [esp + 56]   ; syscall 번호 (eax)
     call syscall_handler_c
     add esp, 16         ; 스택 정리
     

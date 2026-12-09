@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include "io.h"
+#include "rtc.h"
 #include "ui.h"
 #include "gui.h"
 
@@ -289,12 +290,8 @@ void ui_boot_step(const char* name, const char* detail) {
 
 // CMOS RTC 시(hour) - 인사말용. 읽기 실패 시 -1.
 static int rtc_hour(void) {
-    outb(0x70, 0x0B);
-    uint8_t regb = inb(0x71);
-    outb(0x70, 0x04);
-    uint8_t h = inb(0x71);
-    if (!(regb & 0x04)) h = (uint8_t)(((h >> 4) * 10) + (h & 0x0F));
-    return h < 24 ? h : -1;
+    struct rtc_time t;
+    return rtc_read_local(&t) ? t.hour : -1;   // 로컬 시간(KST 등) 기준
 }
 
 void ui_boot_end(void) {

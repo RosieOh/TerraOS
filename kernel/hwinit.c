@@ -23,6 +23,9 @@ static struct idt_entry idt[256];
 static struct idt_ptr   idtp;
 
 extern void isr0(void);
+extern void isr6(void);
+extern void isr8(void);
+extern void isr12(void);
 extern void isr13(void);
 extern void isr14(void);
 extern void isr128(void);  // syscall
@@ -50,6 +53,9 @@ void idt_install(void) {
 
     // 0x08: 커널 코드 세그먼트, 0x8E: present, ring0, 32비트 interrupt gate
     idt_set_gate(0,  (uint32_t)isr0,  0x08, 0x8E);
+    idt_set_gate(6,  (uint32_t)isr6,  0x08, 0x8E);
+    idt_set_gate(8,  (uint32_t)isr8,  0x08, 0x8E);
+    idt_set_gate(12, (uint32_t)isr12, 0x08, 0x8E);
     idt_set_gate(13, (uint32_t)isr13, 0x08, 0x8E);
     idt_set_gate(14, (uint32_t)isr14, 0x08, 0x8E);
     
