@@ -24,6 +24,7 @@
 #define G_OK            0x63D59Au   // 정상/보안
 #define G_HOT           0xF3C26Bu   // 경고/뜨거움 (앰버)
 #define G_ON_ACCENT     0x0A0A0Bu   // 포인트 색 위의 어두운 글자
+#define G_DANGER        0xE57373u   // 닫기 버튼 호버 (창 컨트롤에만 사용)
 
 // 틴트 채움: 표면에 포인트를 12~22% 섞는다 (alpha 0..255)
 #define G_TINT_A        31u         // ~12%
@@ -47,6 +48,16 @@
 #define G_TERM_ROWS     21
 #define G_TERM_PAD      22
 #define G_TERM_TITLE_H  44
+
+// 창 / 독 (떠 있는 창만 그림자를 갖는다)
+#define G_WIN_ALPHA     255u        // 창 배경: 겹친 창/홈 글자가 비치지 않도록 불투명 (유리 느낌은 헤어라인 + 그림자로)
+#define G_WIN_TITLE_H   40
+#define G_WIN_BTN       24          // 최소화/닫기 버튼 크기
+#define G_WIN_GRIP      22          // 오른쪽 아래 크기 조절 영역
+#define G_WIN_SHADOW_BLUR 22
+#define G_WIN_SHADOW_DY   10
+#define G_DOCK_H        44
+#define G_DOCK_MARGIN   14
 
 // --- 모션 ---------------------------------------------------------------------
 #define G_FRAME_TICKS   3           // 프레임 간 최소 간격 (PIT 100Hz 기준 30ms)
