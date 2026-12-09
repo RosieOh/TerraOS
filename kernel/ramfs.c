@@ -34,6 +34,12 @@ static const char file_readme[] =
 // hello.elf 바이너리 (ramfs_hello.c에서 생성됨)
 extern const unsigned char hello_elf[];
 extern const uint32_t hello_elf_size;
+extern const unsigned char badmem_elf[];
+extern const uint32_t badmem_elf_size;
+extern const unsigned char badpriv_elf[];
+extern const uint32_t badpriv_elf_size;
+extern const unsigned char spin_elf[];
+extern const uint32_t spin_elf_size;
 
 #define MAX_RAMFS_FILES 32
 static ramfs_file_t ramfs_files[MAX_RAMFS_FILES];
@@ -73,6 +79,33 @@ void ramfs_init(void) {
     ramfs_files[ramfs_file_count].name = "hello.elf";
     ramfs_files[ramfs_file_count].data = (const char*)hello_elf;
     ramfs_files[ramfs_file_count].size = hello_elf_size;
+    ramfs_files[ramfs_file_count].is_dir = 0;
+    ramfs_files[ramfs_file_count].writable = 0;
+    ramfs_files[ramfs_file_count].permissions = PERM_READ | PERM_EXEC;
+    ramfs_files[ramfs_file_count].owner = 0;
+    ramfs_files[ramfs_file_count].group = 0;
+    ++ramfs_file_count;
+    ramfs_files[ramfs_file_count].name = "badmem.elf";
+    ramfs_files[ramfs_file_count].data = (const char*)badmem_elf;
+    ramfs_files[ramfs_file_count].size = badmem_elf_size;
+    ramfs_files[ramfs_file_count].is_dir = 0;
+    ramfs_files[ramfs_file_count].writable = 0;
+    ramfs_files[ramfs_file_count].permissions = PERM_READ | PERM_EXEC;
+    ramfs_files[ramfs_file_count].owner = 0;
+    ramfs_files[ramfs_file_count].group = 0;
+    ++ramfs_file_count;
+    ramfs_files[ramfs_file_count].name = "badpriv.elf";
+    ramfs_files[ramfs_file_count].data = (const char*)badpriv_elf;
+    ramfs_files[ramfs_file_count].size = badpriv_elf_size;
+    ramfs_files[ramfs_file_count].is_dir = 0;
+    ramfs_files[ramfs_file_count].writable = 0;
+    ramfs_files[ramfs_file_count].permissions = PERM_READ | PERM_EXEC;
+    ramfs_files[ramfs_file_count].owner = 0;
+    ramfs_files[ramfs_file_count].group = 0;
+    ++ramfs_file_count;
+    ramfs_files[ramfs_file_count].name = "spin.elf";
+    ramfs_files[ramfs_file_count].data = (const char*)spin_elf;
+    ramfs_files[ramfs_file_count].size = spin_elf_size;
     ramfs_files[ramfs_file_count].is_dir = 0;
     ramfs_files[ramfs_file_count].writable = 0;
     ramfs_files[ramfs_file_count].permissions = PERM_READ | PERM_EXEC;

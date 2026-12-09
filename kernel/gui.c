@@ -7,6 +7,7 @@
 
 #include <stdint.h>
 #include "io.h"
+#include "rtc.h"
 #include "gfx.h"
 #include "gtheme.h"
 #include "gui.h"
@@ -198,13 +199,10 @@ static void build_background(void) {
 
 // --- RTC ----------------------------------------------------------------------------
 
-static uint8_t rtc_reg(uint8_t r) { outb(0x70, r); return inb(0x71); }
 static int rtc_time(int* hh, int* mm) {
-    for (int i = 0; i < 1000; ++i) { outb(0x70, 0x0A); if (!(inb(0x71) & 0x80)) break; }
-    uint8_t b = rtc_reg(0x0B), m = rtc_reg(0x02), h = rtc_reg(0x04);
-    if (!(b & 0x04)) { m = (uint8_t)((m >> 4) * 10 + (m & 15)); h = (uint8_t)((h >> 4) * 10 + (h & 15)); }
-    if (h > 23 || m > 59) return 0;
-    *hh = h; *mm = m;
+    struct rtc_time t;
+    if (!rtc_read_local(&t)) return 0;     // rtc.c: BCD/이진, 12/24시간, 업데이트 중 처리 + 시간대 오프셋(RTC_TZ_OFFSET_MINUTES, 기본 KST)
+    *hh = t.hour; *mm = t.minute;
     return 1;
 }
 // 프레임마다 포트 IO 를 하지 않도록 0.5초 캐시

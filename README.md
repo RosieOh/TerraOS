@@ -26,15 +26,17 @@
 - **키보드 입력**: PS/2 키보드 인터럽트 처리 (스캔코드 → ASCII)
 - **인터럽트 처리**: IDT, PIC 리맵, PIT 타이머(100Hz)
 - **메모리 관리**: 단순 힙 할당자(`heap.c`), 프레임 할당자(`memory.c`), 4MiB identity 페이징(아래 [알려진 제한](#알려진-제한) 참고)
-- **멀티태스킹**: 협력형 데모, 타이머 기반 선점형 스케줄러(최대 8 태스크, 4KiB 스택)
+- **멀티태스킹**: 태스크별 16KiB 커널 스택 + `context_switch_stack` 으로 전환하는 협력형(`task_yield`) / IRQ0 타이머 선점형(라운드 로빈, 최대 8 태스크) 스케줄러. 부팅 스레드(쉘)가 idle 겸 대기 태스크. `demo-coop`/`demo-preempt` 가 3개 태스크로 순서를 검증하고 `COOP OK`/`PREEMPT OK` 를 출력
 - **시스템 콜**: `int 0x80` 인터페이스 (write/read/exit/fork/open/close/exec/pipe/dup2 등)
-- **ELF 로더**: 프로그램 헤더를 `p_vaddr`에 단순 복사하는 수준 (페이지 매핑 없음)
+- **유저 모드(Ring 3)**: GDT 에 TSS 를 올리고 `ltr`, 태스크 전환마다 `TSS.esp0` 갱신. `paging.c` 가 유저 영역 `[16MiB, 20MiB)`(`kernel/usermem.h`)만 User 비트가 있는 4MiB 페이지로 매핑하고 나머지(커널 이미지/힙/VGA/프레임버퍼)는 Supervisor 전용. `iret` 으로 진입하며 `int 0x80` syscall, `exit` 으로 쉘 복귀, Ring 3 의 커널 메모리 접근(#PF)/특권 명령(#GP)은 해당 태스크만 종료하고 커널은 계속 동작. 타이머 IRQ 가 Ring 3 코드를 끊었다 이어가는 것도 확인(`user/spin.c`)
+- **ELF 로더**: `PT_LOAD` 세그먼트를 유저 영역 안인지 검증한 뒤 복사(영역 밖이면 거부), 유저 스택 64KiB 예약. 유저 영역이 하나라 동시에 유저 프로그램 하나만 실행 (`run hello.elf`, 테스트용 `badmem.elf`/`badpriv.elf`/`spin.elf`)
+- **시계**: `rtc.c` 가 CMOS RTC 를 올바르게 읽음(업데이트 중 비트 대기 + 이중 읽기, BCD/이진, 12/24시간) → `RTC_TZ_OFFSET_MINUTES`(기본 KST UTC+9, `kernel/rtc.h`, `-DRTC_TZ_OFFSET_MINUTES=0` 처럼 빌드 시 변경)만큼 더해 홈 화면/인사말에 로컬 시각 표시
+- **자가 점검(CI)**: 커널 커맨드라인 `selftest` 로 부팅하면 위 기능을 검증하고 COM1 시리얼에 `COOP OK` `PREEMPT OK` `USERMODE OK` `USERFAULT OK` `RING3 PREEMPT OK` `SELFTEST DONE` 을 출력 (`make selftest`)
 - **RAMFS / DevFS**: 메모리 기반 파일 시스템과 `/dev` 유사 디바이스 등록(null, zero, console)
 - **쉘 명령어**: `kmain` 내부의 명령어 루프, 파이프/리다이렉션 파싱(`shell.c`), 환경 변수, 경로 관리
 - **로깅 / 디버깅**: 커널 로그, 스택 트레이스, 메모리/레지스터 덤프, `top`/`vmstat` 출력
 
 ### 부분 구현 / 검증되지 않음
-- **유저 모드(Ring 3)**: `usermode.asm`과 유저 세그먼트는 있으나 TSS가 로드되지 않고 페이지 테이블에 User 비트가 없어, 실제 Ring 3 실행이 동작하는지 확인되지 않았습니다.
 - **파이프**: 커널 내부 버퍼와 syscall은 있으나 프로세스 단위 FD 테이블이 없는 전역 테이블입니다.
 
 ### 골격/미구현
@@ -73,7 +75,7 @@ GRUB 멀티부트로 **1024x768x32 선형 프레임버퍼**를 받아 차분한 
 - **렌더러(`gfx.c`)**: 더블 버퍼링 + `rep movsl` 프레젠트, 픽셀/사각형/선(Wu 안티앨리어싱), 알파 블렌딩, 둥근 사각형(안티앨리어싱), 그라데이션, 안티앨리어싱 호(링), 고정폭/프로포셔널 알파 비트맵 텍스트. 부동소수점 없이 정수/고정소수점만 사용합니다.
 - **폰트**: UI 는 **Inter**(12/15/20/40px 와 큰 시계용 112px ExtraLight, 숫자 폭 고정)를 프로포셔널 8비트 알파 비트맵으로 변환해 `kernel/gfont_inter.c` 에 넣었고(`tools/gen_font_inter.py`), 터미널 창만 **JetBrains Mono** 16px(`kernel/gfont_data.c`)를 씁니다. 생성 시에만 Pillow 가 필요하고 라이선스는 둘 다 SIL OFL 1.1 입니다([THIRD_PARTY.md](THIRD_PARTY.md), `third_party/`). **ASCII(0x20~0x7E) 글리프만 있고 한글은 없습니다.** UI 문자열은 영어입니다. 커닝은 적용하지 않습니다.
 - **배경 캐시**: 바탕색 + 상단 방사형 블루 글로우(4x4 디더로 밴딩 방지)를 시작할 때 한 번만 그려 배경 레이어에 저장하고, 프레임마다 복사만 합니다.
-- **부팅 화면**: 근검정 바탕, 가벼운 제품명과 오브, 헤어라인 진행바, 서브시스템 줄(작은 초록/파랑 점)이 흐리게 페이드인. 인사말은 RTC 를 읽을 수 있을 때만 시간대에 맞게("Good morning/afternoon/evening"), 못 읽으면 "Welcome". PIT 로 타이밍을 맞추며 약 3초이고 아무 키로 건너뜁니다. RTC 는 보통 UTC 로 설정돼 있어 QEMU 에서는 호스트의 UTC 시각이 그대로 보입니다.
+- **부팅 화면**: 근검정 바탕, 가벼운 제품명과 오브, 헤어라인 진행바, 서브시스템 줄(작은 초록/파랑 점)이 흐리게 페이드인. 인사말은 RTC 를 읽을 수 있을 때만 시간대에 맞게("Good morning/afternoon/evening"), 못 읽으면 "Welcome". PIT 로 타이밍을 맞추며 약 3초이고 아무 키로 건너뜁니다. RTC 는 보통 UTC 이므로 `RTC_TZ_OFFSET_MINUTES`(기본 KST, UTC+9)를 더한 로컬 시각을 보여줍니다.
 - **셸**: 콘솔 출력(`console.c`)을 RAM 섀도 버퍼(80x25 셀)로 돌리고 `gui.c` 가 이 셀을 터미널 창에 그립니다. 홈의 명령 바는 같은 버퍼의 현재 입력 줄을 보여줍니다. 키보드 입력과 셸 코드는 그대로이며(`home`/`shell` 처리용 훅 한 줄만 추가) CP437 박스 문자는 직접 그립니다.
 - **측정(QEMU TCG, Apple Silicon, 소프트웨어 렌더링)**: 프레임 한 장이 약 30ms 이내로 **33 fps**(PIT 10ms 틱 단위 + 프레임 제한 30ms)입니다. 이전 테마는 약 40ms(25~26 fps)였습니다. 움직이는 빛과 그림자/글로우 연산을 없애고 배경을 캐시한 효과입니다. fps 는 화면의 `FPS` 알약과 `-debugcon` 에도 출력됩니다.
 
@@ -91,7 +93,7 @@ python3 tools/qemu_shots.py build/terraOS.iso docs/screenshots   # 헤드리스 
 - 타일/칩/탭은 명령 힌트일 뿐 클릭할 수 없습니다(마우스 입력이 없음). 터미널 창의 CP437 박스 문자는 흉내만 내서 모서리가 거칩니다. 프로포셔널 폰트는 커닝/서브픽셀 위치가 없습니다.
 - 프레임버퍼는 UC(PCD|PWT)로 매핑합니다. 실제 하드웨어에서는 PAT 의 Write-Combining 이 더 빠르지만 아직 사용하지 않습니다. 실제 하드웨어에서는 검증하지 못했습니다.
 - 32bpp `0x00RRGGBB` 선형 프레임버퍼만 지원하며, 그 외(또는 RAM 이 부족한 경우)는 텍스트 모드로 폴백합니다. 해상도는 GRUB 이 정해 주는 값을 따릅니다(레이아웃은 1024x768 기준).
-- 셸 명령은 동기적으로 실행되므로 `demo-*` 같은 긴 명령 중에는 화면이 갱신되지 않습니다. 마우스/창 이동은 없습니다 (1~2단계 범위).
+- `demo-*` / `run` 은 끝날 때까지 쉘이 기다리지만 그동안 화면(GUI)은 계속 갱신됩니다. 마우스/창 이동은 없습니다 (1~2단계 범위).
 - 한글 등 비 ASCII 글자는 폰트에 없습니다 (0x20~0x7E 만 포함).
 
 ## 🎨 UI (FRIDAY 스타일 HUD)
@@ -117,11 +119,12 @@ python3 tools/qemu_shots.py build/terraOS.iso docs/screenshots   # 헤드리스 
 
 소스에 하드코딩된 한계입니다. 구조적 제약이므로 사용·확장 시 주의하세요.
 
-- **페이징은 identity map 뿐입니다** (`kernel/paging.c`): 0~4MiB 는 4KiB 페이지, 4~48MiB 와 선형 프레임버퍼는 PSE 4MiB 페이지로 매핑하며, 모두 Supervisor 전용(User 비트 없음)입니다. 그 밖의 주소에 접근하면 페이지 폴트가 발생합니다. 프로세스별 주소 공간도 없습니다.
+- **페이징은 identity map 뿐입니다** (`kernel/paging.c`): 0~4MiB 는 4KiB 페이지, 4~48MiB 와 선형 프레임버퍼는 PSE 4MiB 페이지로 매핑합니다. 유저 영역 `[16MiB, 20MiB)` 한 곳만 User 비트가 있고 나머지는 Supervisor 전용입니다. 프로세스별 주소 공간이 없어 유저 프로그램은 한 번에 하나만 실행할 수 있고, 유저 프로그램끼리의 격리는 없습니다.
 - **시그널은 `MAX_PROCESSES` = 8 인 정적 배열입니다** (`kernel/signal.c`): `process_signals[8]` 고정 크기이며 PID 8 이상은 `-1`을 반환합니다. 태스크 수 상한(`MAX_TASKS` = 8)과도 맞물려 있습니다.
-- **`demo-coop` / `demo-preempt` 데모는 동작하지 않습니다**: `demo-coop`은 TaskA 종료 후 루프가 멈추고, `demo-preempt`의 컨텍스트 스위치는 예외를 일으킵니다. 이전에는 IRQ 핸들러가 잘못된 인자를 받아 타이머 틱 자체가 처리되지 않아 가려져 있던 문제입니다 (HUD 작업에서 IRQ 인자 전달을 고치며 드러남).
-- 태스크 스택은 4KiB(`STACK_SIZE`)로 고정이고, 파일 디스크립터는 전역 테이블 16개(`MAX_FDS`)입니다.
-- 시스템 콜의 유저 포인터 검증(`user_range_ok`)은 [1MiB, 2GiB) 범위와 wrap-around만 확인하는 최소 방어선이며, 커널 메모리를 완전히 보호하지는 않습니다.
+- `fork`(SYS_FORK)와 `wait`(SYS_WAIT)는 지원하지 않고 -1 을 반환합니다 (프로세스별 스택/주소 공간과 자식 종료 통지가 없음). Ring 3 에서의 `exec` 도 지원하지 않습니다.
+- 태스크 커널 스택은 16KiB(`KSTACK_SIZE`)로 고정이고, 파일 디스크립터는 전역 테이블 16개(`MAX_FDS`)입니다.
+- 시스템 콜의 유저 포인터 검증(`user_range_ok`): Ring 3 태스크가 부른 syscall 은 유저 영역 `[16MiB, 20MiB)` 만 허용하고, 커널 내부 호출은 기존 [1MiB, 2GiB) 범위와 wrap-around 를 확인합니다. 커널의 데이터 접근은 CR0.WP 를 켜지 않아 유저 영역 쓰기 권한에 영향받지 않습니다.
+- 자가 점검(`selftest` 커널 커맨드라인)은 GRUB ISO 로 부팅할 때만 확인했습니다. `QEMU -kernel -append selftest` 는 QEMU 가 넘겨주는 멀티부트 커맨드라인 포인터를 신뢰할 수 없어 점검이 시작되지 않습니다(텍스트 모드 폴백 부팅 자체는 정상).
 
 ## 📦 요구사항
 
@@ -301,7 +304,7 @@ terraOS 쉘에서 사용할 수 있는 명령어:
 - `echo <text>` - 텍스트 출력
 - `ls` - RAMFS 파일 목록
 - `cat <file>` - 파일 내용 출력
-- `run <file>` - ELF 파일 실행
+- `run <file>` - ELF 파일을 Ring 3 로 실행하고 종료까지 대기 (`run hello.elf`)
 
 ### 시스템 정보
 - `meminfo` - 메모리 정보 표시
@@ -326,7 +329,7 @@ terraOS 쉘에서 사용할 수 있는 명령어:
 ### 멀티태스킹 데모
 - `demo-coop` - 협력형 멀티태스킹 데모
 - `demo-preempt` - 선점형 멀티태스킹 데모
-- `demo-usermode` - 유저 모드 (Ring 3) 데모
+- `demo-usermode` - 유저 모드 (Ring 3) 데모: hello(syscall 출력/exit) + 커널 메모리 접근(#PF)/특권 명령(#GP)/타이머 선점 검증
 
 ### 시스템 관리
 - `nice <pid> <value>` - 프로세스 우선순위 설정
