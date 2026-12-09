@@ -365,9 +365,13 @@ void irq_handler(uint32_t int_no, uint32_t err_code) {
         schedule();
     } else if (int_no == 33) {
         keyboard_irq_handler();
+    } else if (int_no == 44) {
+        extern void mouse_irq_handler(void);
+        mouse_irq_handler();
     }
 
-    // EOI (End of interrupt) - 마스터 PIC에만 전송 (IRQ0,1)
+    // EOI (End of interrupt): 슬레이브 PIC 의 IRQ(8~15, 벡터 40~47)는 슬레이브에도 먼저 보낸다
+    if (int_no >= 40 && int_no < 48) outb(0xA0, 0x20);
     outb(0x20, 0x20);
 }
 
@@ -428,6 +432,12 @@ void kmain(uint32_t multiboot_magic, uint32_t multiboot_info_addr) {
     extern void keyboard_init(void);
     keyboard_init();
     ui_boot_step("Keyboard", "IRQ1 PS/2");
+
+    // PS/2 마우스 (IRQ12, 슬레이브 PIC 캐스케이드)
+    extern int mouse_init(void);
+    extern int mouse_has_wheel(void);
+    int mouse_ok = mouse_init();
+    ui_boot_step("Mouse", mouse_ok ? (mouse_has_wheel() ? "IRQ12 PS/2 + wheel" : "IRQ12 PS/2") : "not detected");
 
     // RAM 디스크 초기화 (ELF 파일 포함)
     extern void ramfs_init(void);

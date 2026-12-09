@@ -156,6 +156,7 @@ isr128:
 ; IRQ0 = 32 (타이머), IRQ1 = 33 (키보드)
 IRQ 0, 32
 IRQ 1, 33
+IRQ 12, 44          ; 마우스 (슬레이브 PIC IRQ4)
 
 ; 컨텍스트 스위칭 함수
 ; void context_switch(task_context_t* from, task_context_t* to)

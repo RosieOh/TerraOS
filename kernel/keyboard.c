@@ -36,6 +36,7 @@ void keyboard_irq_handler(void) {
     // 키보드 상태 확인
     uint8_t status = inb(0x64);
     if (!(status & 0x01)) return;  // 읽을 데이터 없음
+    if (status & 0x20) return;     // 보조(마우스) 포트 바이트: IRQ12 핸들러(mouse.c)가 읽는다
     
     uint8_t scancode = inb(0x60);
     
@@ -79,3 +80,15 @@ void keyboard_init(void) {
     outb(0x21, mask & ~(1 << 1));  // IRQ1 (키보드) 허용
 }
 
+
+// GUI(마우스 클릭으로 실행하는 빠른 명령 칩)가 키 입력처럼 문자를 넣는다. 가득 차 있으면 0.
+int keyboard_inject_char(char ch) {
+    if (keyboard_count >= KEYBOARD_BUFFER_SIZE) return 0;
+    uint32_t flags;
+    __asm__ volatile("pushf; pop %0; cli" : "=r"(flags) :: "memory");
+    keyboard_buffer[keyboard_write_pos] = ch;
+    keyboard_write_pos = (keyboard_write_pos + 1) % KEYBOARD_BUFFER_SIZE;
+    ++keyboard_count;
+    if (flags & 0x200) __asm__ volatile("sti" ::: "memory");
+    return 1;
+}

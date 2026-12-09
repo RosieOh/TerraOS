@@ -28,6 +28,7 @@ extern void isr14(void);
 extern void isr128(void);  // syscall
 extern void irq0(void);
 extern void irq1(void);
+extern void irq12(void);
 
 volatile uint64_t timer_ticks = 0;  // time.c에서 접근 필요
 
@@ -59,6 +60,7 @@ void idt_install(void) {
     // PIC 리맵 후 IRQ0, IRQ1 (타이머, 키보드)
     idt_set_gate(32, (uint32_t)irq0, 0x08, 0x8E);
     idt_set_gate(33, (uint32_t)irq1, 0x08, 0x8E);
+    idt_set_gate(44, (uint32_t)irq12, 0x08, 0x8E);   // 마우스 (슬레이브 PIC)
 
     __asm__ volatile("lidt (%0)" :: "r"(&idtp));
 }

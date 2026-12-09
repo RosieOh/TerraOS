@@ -135,7 +135,7 @@ int ui_poll_key(void) {
     char ch;
     if (keyboard_read_char_async(&ch)) return 1;
     // 키보드 IRQ 가 아직 켜지지 않은 부팅 초기에도 동작하도록 컨트롤러를 직접 확인
-    if (inb(0x64) & 0x01) {
+    if ((inb(0x64) & 0x21) == 0x01) {          // 데이터 있음 + 보조(마우스) 바이트가 아님
         uint8_t sc = inb(0x60);
         if (!(sc & 0x80)) return 1;
     }
