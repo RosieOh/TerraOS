@@ -1,0 +1,39 @@
+[ OK ] All subsystems online.
+[INFO] Type 'help' for commands, 'status' for the HUD.
+
+SELFTEST BEGIN
+RTC utc=2026-12-09 01:32:48 local(KST)=2026-12-09 10:32:48
+
+=== Cooperative Multitasking Demo ===
+Three tasks yield() to each other; the order must be strictly A B C.
+
+[TaskA #0] [TaskB #0] [TaskC #0] [TaskA #1] [TaskB #1] [TaskC #1] [TaskA #2] [TaskB #2] [TaskC #2] [TaskA #3] [TaskB #3] [TaskC #3] [TaskA #4] [TaskB #4] [TaskC #4] [TaskA #5] [TaskB #5] [TaskC #5] 
+coop: 18 lines, 17 task changes, switches=28
+COOP OK
+
+=== Preemptive Multitasking Demo ===
+Three tasks never yield; the timer (100Hz) preempts them round-robin.
+
+[TaskA #0] [TaskB #0] [TaskC #0] [TaskA #1] [TaskB #1] [TaskC #1] [TaskA #2] [TaskB #2] [TaskC #2] [TaskA #3] [TaskB #3] [TaskC #3] [TaskA #4] [TaskB #4] [TaskC #4] [TaskA #5] [TaskB #5] [TaskC #5] [TaskA #6] [TaskB #6] [TaskC #6] [TaskA #7] [TaskB #7] [TaskC #7] 
+preempt: 24 lines, 23 task changes, switches=64
+PREEMPT OK
+
+=== User Mode Demo ===
+Hello from user mode program!
+This program is running in Ring 3.
+System call test: PID = 1
+hello.elf: ring3 + syscall + exit OK
+USERMODE OK
+
+[fault] badmem.elf (ring3) vector=14 err=0x00000005 eip=0x01000009 cr2=0x00100000
+[fault] user task killed, kernel continues
+badmem.elf: kernel memory read -> #PF, task killed OK
+
+[fault] badpriv.elf (ring3) vector=13 err=0x00000000 eip=0x01000004
+[fault] user task killed, kernel continues
+badpriv.elf: privileged instruction -> #GP, task killed OK
+USERFAULT OK
+........
+spin.elf: ring3 preempted by timer 46 switches, resumed OK
+RING3 PREEMPT OK
+SELFTEST DONE
