@@ -25,6 +25,16 @@ uint32_t gfx_fb_size(void);
 uint32_t* gfx_backbuffer(void);
 void gfx_present(void);                  // 백버퍼 전체를 프레임버퍼로 복사
 void gfx_clear(uint32_t color);
+// 부분 갱신: 사각형만 프레임버퍼로 복사 / 배경 레이어에서 복원
+void gfx_present_rect(int x, int y, int w, int h);
+void gfx_restore_background_rect(int x, int y, int w, int h);
+
+// --- 클립 사각형 (모든 그리기 함수에 적용) ----------------------------------------------
+void gfx_clip_reset(void);                          // 화면 전체
+void gfx_clip_set(int x, int y, int w, int h);      // 화면 안쪽으로 잘라 설정
+void gfx_clip_get(int r[4]);                        // x, y, w, h
+void gfx_clip_intersect(int x, int y, int w, int h);
+int  gfx_clip_hits(int x, int y, int w, int h);
 void gfx_save_background(void);          // 현재 백버퍼를 배경 레이어로 저장
 void gfx_restore_background(void);       // 배경 레이어를 백버퍼로 복사 (매 프레임 시작)
 

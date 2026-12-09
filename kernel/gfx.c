@@ -13,6 +13,8 @@ static uint32_t* g_back = 0;      // 백버퍼 (w*h*4, pitch 없이 촘촘하게
 static uint32_t* g_bg = 0;        // 배경 레이어
 static uint32_t  g_bytes = 0;
 static uint32_t  g_ram_kb = 0;
+// 클립 사각형 [x0,x1) x [y0,y1): 모든 그리기 함수가 이 안쪽만 칠한다 (더티 영역 재그리기/창 콘텐츠 클리핑용)
+static int       g_cx0 = 0, g_cy0 = 0, g_cx1 = 0, g_cy1 = 0;
 uint32_t gfx_ram_kb(void) { return g_ram_kb; }
 
 int      gfx_available(void)  { return g_ok; }
@@ -67,8 +69,30 @@ int gfx_init(uint32_t mbi_addr) {
     g_ram_kb = (mb->mem_lower + mb->mem_upper);
     g_back = (uint32_t*)GFX_RESERVED_BASE;
     g_bg = (uint32_t*)(GFX_RESERVED_BASE + layer);
+    g_cx0 = 0; g_cy0 = 0; g_cx1 = g_w; g_cy1 = g_h;
     g_ok = 1;
     return 1;
+}
+
+void gfx_clip_reset(void) { g_cx0 = 0; g_cy0 = 0; g_cx1 = g_w; g_cy1 = g_h; }
+void gfx_clip_set(int x, int y, int w, int h) {
+    g_cx0 = x < 0 ? 0 : x;           g_cy0 = y < 0 ? 0 : y;
+    g_cx1 = x + w > g_w ? g_w : x + w; g_cy1 = y + h > g_h ? g_h : y + h;
+    if (g_cx1 < g_cx0) g_cx1 = g_cx0;
+    if (g_cy1 < g_cy0) g_cy1 = g_cy0;
+}
+void gfx_clip_get(int r[4]) { r[0] = g_cx0; r[1] = g_cy0; r[2] = g_cx1 - g_cx0; r[3] = g_cy1 - g_cy0; }
+void gfx_clip_intersect(int x, int y, int w, int h) {
+    if (x > g_cx0) g_cx0 = x;
+    if (y > g_cy0) g_cy0 = y;
+    if (x + w < g_cx1) g_cx1 = x + w;
+    if (y + h < g_cy1) g_cy1 = y + h;
+    if (g_cx1 < g_cx0) g_cx1 = g_cx0;
+    if (g_cy1 < g_cy0) g_cy1 = g_cy0;
+}
+// 사각형이 클립과 겹치는가 (겹치지 않으면 호출자가 통째로 건너뛸 수 있다)
+int gfx_clip_hits(int x, int y, int w, int h) {
+    return x < g_cx1 && x + w > g_cx0 && y < g_cy1 && y + h > g_cy0;
 }
 
 static inline void copy32(void* dst, const void* src, uint32_t dwords) {
@@ -85,6 +109,27 @@ void gfx_present(void) {
             copy32((void*)(fb + (uint32_t)y * g_fb_pitch), g_back + y * g_w, (uint32_t)g_w);
         }
     }
+}
+
+// 사각형 영역만 프레임버퍼로 복사 / 배경 레이어에서 복원 (화면 안쪽으로 잘라낸다)
+static int clamp_rect(int* x, int* y, int* w, int* h) {
+    int x1 = *x + *w, y1 = *y + *h;
+    if (*x < 0) *x = 0;
+    if (*y < 0) *y = 0;
+    if (x1 > g_w) x1 = g_w;
+    if (y1 > g_h) y1 = g_h;
+    *w = x1 - *x; *h = y1 - *y;
+    return *w > 0 && *h > 0;
+}
+void gfx_present_rect(int x, int y, int w, int h) {
+    if (!g_ok || !clamp_rect(&x, &y, &w, &h)) return;
+    volatile uint8_t* fb = (volatile uint8_t*)g_fb_phys;
+    for (int j = y; j < y + h; ++j)
+        copy32((void*)(fb + (uint32_t)j * g_fb_pitch + (uint32_t)x * 4), g_back + j * g_w + x, (uint32_t)w);
+}
+void gfx_restore_background_rect(int x, int y, int w, int h) {
+    if (!g_ok || !clamp_rect(&x, &y, &w, &h)) return;
+    for (int j = y; j < y + h; ++j) copy32(g_back + j * g_w + x, g_bg + j * g_w + x, (uint32_t)w);
 }
 
 void gfx_save_background(void)    { if (g_ok) copy32(g_bg, g_back, g_bytes / 4); }
@@ -158,21 +203,21 @@ uint32_t gfx_lerp(uint32_t c0, uint32_t c1, uint32_t t) {
 // --- 기본 도형 ----------------------------------------------------------------------
 
 void gfx_put_pixel(int x, int y, uint32_t color) {
-    if ((unsigned)x >= (unsigned)g_w || (unsigned)y >= (unsigned)g_h) return;
+    if (x < g_cx0 || x >= g_cx1 || y < g_cy0 || y >= g_cy1) return;
     g_back[y * g_w + x] = color;
 }
 
 void gfx_blend_pixel(int x, int y, uint32_t color, uint32_t alpha) {
-    if ((unsigned)x >= (unsigned)g_w || (unsigned)y >= (unsigned)g_h || alpha == 0) return;
+    if (x < g_cx0 || x >= g_cx1 || y < g_cy0 || y >= g_cy1 || alpha == 0) return;
     uint32_t* p = &g_back[y * g_w + x];
     *p = alpha >= 255 ? color : blend_px(*p, color, alpha);
 }
 
 // 한 행의 [xs, xe) 구간을 블렌드 (화면 클리핑 포함)
 static void span_blend(int y, int xs, int xe, uint32_t color, uint32_t alpha) {
-    if ((unsigned)y >= (unsigned)g_h || alpha == 0) return;
-    if (xs < 0) xs = 0;
-    if (xe > g_w) xe = g_w;
+    if (y < g_cy0 || y >= g_cy1 || alpha == 0) return;
+    if (xs < g_cx0) xs = g_cx0;
+    if (xe > g_cx1) xe = g_cx1;
     if (xs >= xe) return;
     uint32_t* p = g_back + y * g_w + xs;
     int n = xe - xs;
@@ -272,7 +317,7 @@ void gfx_fill_rrect_v(int x, int y, int w, int h, int r,
     const uint8_t* tab = r > 0 ? rr_table(r) : 0;
     for (int ly = 0; ly < h; ++ly) {
         int py = y + ly;
-        if ((unsigned)py >= (unsigned)g_h) continue;
+        if (py < g_cy0 || py >= g_cy1) continue;
         uint32_t t = h > 1 ? (uint32_t)(ly * 256 / (h - 1)) : 0;
         uint32_t col = c0 == c1 ? c0 : gfx_lerp(c0, c1, t);
         uint32_t a = a0 == a1 ? a0 : (uint32_t)((int)a0 + ((int)a1 - (int)a0) * ly / h);
@@ -301,7 +346,7 @@ void gfx_stroke_rrect(int x, int y, int w, int h, int r, int t, uint32_t color, 
     int iw = w - 2 * t, ih = h - 2 * t;
     for (int ly = 0; ly < h; ++ly) {
         int py = y + ly;
-        if ((unsigned)py >= (unsigned)g_h) continue;
+        if (py < g_cy0 || py >= g_cy1) continue;
         int x0a, x1a, x0b, x1b;                       // 처리할 열 구간 두 개
         if (ly < t || ly >= h - t) { x0a = 0; x1a = w; x0b = x1b = 0; }
         else if (ly < r || ly >= h - r) { x0a = 0; x1a = r; x0b = w - r; x1b = w; }
@@ -347,14 +392,14 @@ void gfx_shadow(int x, int y, int w, int h, int r, int blur, int dx, int dy,
     r = clamp_radius(w, h, r);
     for (int j = 0; j < lh; ++j) {
         int py = sy - blur + j;
-        if ((unsigned)py >= (unsigned)g_h || sh_py[j] == 0) continue;
+        if (py < g_cy0 || py >= g_cy1 || sh_py[j] == 0) continue;
         int inside = py >= y && py < y + h;               // 원래 사각형이 지나는 행
         int cyc = py < y + r ? y + r : (py >= y + h - r ? y + h - 1 - r : -1);   // 모서리 행이면 원 중심 y
         uint32_t ay = sh_py[j] * alpha >> 8;              // 0..alpha
         uint32_t* row = g_back + py * g_w;
         for (int i = 0; i < lw; ++i) {
             int px = sx - blur + i;
-            if ((unsigned)px >= (unsigned)g_w) continue;
+            if (px < g_cx0 || px >= g_cx1) continue;
             uint32_t a = sh_px[i] * ay >> 8;
             if (inside && px >= x && px < x + w) {
                 // 패널 안쪽: 둥근 모서리 바깥 픽셀만 거리 기반으로 부드럽게 채운다
@@ -376,6 +421,7 @@ void gfx_shadow(int x, int y, int w, int h, int r, int blur, int dx, int dy,
 // --- 호 / 원 ------------------------------------------------------------------------
 
 void gfx_disc(int cx, int cy, int radius, uint32_t color, uint32_t alpha) {
+    if (!gfx_clip_hits(cx - radius - 1, cy - radius - 1, 2 * radius + 3, 2 * radius + 3)) return;
     int R16 = radius * 16;
     for (int dy = -radius - 1; dy <= radius + 1; ++dy) {
         for (int dx = -radius - 1; dx <= radius + 1; ++dx) {
@@ -391,6 +437,7 @@ void gfx_disc(int cx, int cy, int radius, uint32_t color, uint32_t alpha) {
 void gfx_arc(int cx, int cy, int radius, int thick, int start_deg, int sweep_deg,
              uint32_t color, uint32_t alpha) {
     if (sweep_deg <= 0 || thick <= 0) return;
+    if (!gfx_clip_hits(cx - radius - 2, cy - radius - 2, 2 * radius + 5, 2 * radius + 5)) return;
     int full = sweep_deg >= 360;
     int start_u = ((start_deg % 360 + 360) % 360) * 1024 / 360;
     int sweep_u = sweep_deg * 1024 / 360;
@@ -445,15 +492,16 @@ int gfx_text_width(const gfont_t* f, const char* s, int spacing) {
 
 // 알파 커버리지 비트맵 한 장을 (x,y) 에 칠한다
 static void blit_alpha(const uint8_t* bm, int bw, int bh, int x, int y, uint32_t color, uint32_t alpha) {
+    if (!gfx_clip_hits(x, y, bw, bh)) return;
     for (int j = 0; j < bh; ++j) {
         int py = y + j;
-        if ((unsigned)py >= (unsigned)g_h) continue;
+        if (py < g_cy0 || py >= g_cy1) continue;
         uint32_t* row = g_back + py * g_w;
         for (int i = 0; i < bw; ++i) {
             uint32_t c = bm[j * bw + i];
             if (!c) continue;
             int px = x + i;
-            if ((unsigned)px >= (unsigned)g_w) continue;
+            if (px < g_cx0 || px >= g_cx1) continue;
             uint32_t a = alpha >= 255 ? c : c * alpha / 255;
             row[px] = a >= 255 ? color : blend_px(row[px], color, a);
         }

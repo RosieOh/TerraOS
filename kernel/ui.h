@@ -37,7 +37,7 @@ int  ui_poll_key(void);       // 키가 눌렸으면 1 (키 하나를 소비)
 int  ui_delay_ms(uint32_t ms, int skippable);   // 키 입력으로 중단되면 1
 
 // --- 부팅 시퀀스 ----------------------------------------------------------------
-#define UI_BOOT_STEPS 12
+#define UI_BOOT_STEPS 13
 void ui_boot_begin(void);
 void ui_boot_step(const char* name, const char* detail);
 void ui_boot_end(void);

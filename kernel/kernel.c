@@ -264,6 +264,8 @@ void irq_handler(uint32_t int_no, uint32_t err_code) {
 
     // EOI (End of interrupt) 를 핸들러 일을 하기 전에 보낸다. schedule() 이 다른 태스크로 넘어가면
     // 이 함수는 한참 뒤에야 돌아오거나(새 태스크는 아예 이 경로를 거치지 않는다) 하므로 마지막에 보내면 PIC 가 막힌다.
+    // 슬레이브 PIC 의 IRQ(8~15, 벡터 40~47)는 슬레이브에도 먼저 EOI 를 보낸다(마우스 IRQ12).
+    if (int_no >= 40 && int_no < 48) outb(0xA0, 0x20);
     outb(0x20, 0x20);
 
     if (int_no == 32) { // 타이머
@@ -281,6 +283,9 @@ void irq_handler(uint32_t int_no, uint32_t err_code) {
         schedule();
     } else if (int_no == 33) {
         keyboard_irq_handler();
+    } else if (int_no == 44) {
+        extern void mouse_irq_handler(void);
+        mouse_irq_handler();
     }
 }
 
@@ -344,6 +349,12 @@ void kmain(uint32_t multiboot_magic, uint32_t multiboot_info_addr) {
     extern void keyboard_init(void);
     keyboard_init();
     ui_boot_step("Keyboard", "IRQ1 PS/2");
+
+    // PS/2 마우스 (IRQ12, 슬레이브 PIC 캐스케이드)
+    extern int mouse_init(void);
+    extern int mouse_has_wheel(void);
+    int mouse_ok = mouse_init();
+    ui_boot_step("Mouse", mouse_ok ? (mouse_has_wheel() ? "IRQ12 PS/2 + wheel" : "IRQ12 PS/2") : "not detected");
 
     // RAM 디스크 초기화 (ELF 파일 포함)
     extern void ramfs_init(void);
