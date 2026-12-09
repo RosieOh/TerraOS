@@ -46,7 +46,7 @@ _start:
 section .bss
 align 16
 stack_bottom:
-    resb 4096
+    resb 32768
 stack_top:
 
 

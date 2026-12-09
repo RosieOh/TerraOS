@@ -2,6 +2,7 @@
 // 유저 모드 프로그램이 커널 서비스를 요청하는 메커니즘
 
 #include <stdint.h>
+#include "usermem.h"
 
 // 시스템 콜 번호 정의
 #define SYS_WRITE   1
@@ -25,9 +26,9 @@
 // 가정(코드 근거):
 //  - gdt.c: 유저 코드/데이터 세그먼트는 base=0, limit=4GiB 플랫 모델이라
 //    세그먼트만으로는 커널 메모리 접근이 막히지 않는다.
-//  - paging.c: 0~4MiB만 identity map(Supervisor)이며 User 비트를 쓰지 않아
-//    페이징으로도 유저/커널이 분리되어 있지 않다.
-//  - user/Makefile: 유저 ELF는 0x01000000(16MiB)에 링크된다.
+//  - paging.c: 유저 영역 [USER_BASE, USER_END) = 16~20MiB 만 User 비트가 켜져 있고 나머지는 Supervisor 전용이다.
+//    그래서 Ring 3 이 커널 메모리를 만지면 #PF 가 나고 태스크만 죽는다.
+//  - user/user.ld: 유저 ELF는 0x01000000(16MiB)에 링크된다.
 //  - kernel/linker.ld: 커널 이미지는 1MiB부터 시작한다.
 //
 // 따라서 "유저 영역"을 [USER_REGION_BASE, USER_REGION_END) 로 정의하고,
@@ -41,11 +42,16 @@
 #define USER_REGION_END  0x80000000u
 #define USER_STR_MAX     256u
 
+extern int task_current_is_user(void);
 static int user_range_ok(const void* ptr, uint32_t len) {
     uint32_t addr = (uint32_t)ptr;
-    if (addr < USER_REGION_BASE || addr >= USER_REGION_END) return 0;
+    uint32_t base = USER_REGION_BASE, end = USER_REGION_END;
+    // Ring 3 태스크가 부른 syscall 은 실제 유저 영역(usermem.h, User 비트가 켜진 페이지)만 허용한다.
+    // 커널 내부 호출(쉘 syscall-test 등)은 기존 [1MiB, 2GiB) 범위를 그대로 쓴다. 유저 영역은 그 안에 포함된다.
+    if (task_current_is_user()) { base = USER_BASE; end = USER_END; }
+    if (addr < base || addr >= end) return 0;
     if (len == 0) return 1;
-    if (len > USER_REGION_END - addr) return 0;  // wrap-around 및 영역 초과 방지
+    if (len > end - addr) return 0;  // wrap-around 및 영역 초과 방지
     return 1;
 }
 
@@ -73,6 +79,8 @@ typedef struct {
     int pipe_idx;       // 파이프 인덱스 (pipe.c의 pipes 배열 인덱스)
     int is_read_end;    // 읽기 끝인지 쓰기 끝인지 (파이프용)
 } fd_entry_t;
+
+uint32_t user_write_bytes = 0;   // Ring 3 이 SYS_WRITE 로 출력한 바이트 수 (selftest 검증용)
 
 static fd_entry_t fd_table[MAX_FDS];
 static int fd_table_initialized = 0;
@@ -116,6 +124,7 @@ static uint32_t sys_write(uint32_t fd, const char* buf, uint32_t len) {
     
     // stdout/stderr인 경우
     if (fd == FD_STDOUT || fd == FD_STDERR) {
+        if (task_current_is_user()) user_write_bytes += len;
         extern void console_write(const char* s, uint8_t color);
         extern uint8_t make_color(uint8_t fg, uint8_t bg);
         extern void console_putc(char c, uint8_t color);
@@ -170,10 +179,10 @@ static uint32_t sys_read(uint32_t fd, char* buf, uint32_t len) {
 }
 
 static void sys_exit(uint32_t status) {
-    (void)status;
-    
-    // 현재 태스크 종료 (tasks.c에서)
+    // 현재 태스크 종료 (tasks.c에서). 유저 태스크는 돌아오지 않고 쉘(부팅 태스크)로 제어가 넘어간다.
+    extern void task_set_exit_code(int code);
     extern void task_exit_current(void);
+    task_set_exit_code((int)status);
     task_exit_current();
 }
 
@@ -289,15 +298,14 @@ static uint32_t sys_getpid(void) {
 }
 
 static uint32_t sys_wait(uint32_t pid) {
-    (void)pid;  // 간단히 구현 - 나중에 개선
-    // 프로세스가 종료될 때까지 대기
-    extern void task_sleep_current(void);
-    task_sleep_current();
-    return 0;
+    (void)pid;
+    // 깨워 줄 쪽(자식 종료 통지)이 없어서 재우면 영영 못 깨어난다. 아직 지원하지 않는다.
+    return (uint32_t)-1;
 }
 
 static uint32_t sys_exec(const char* filename) {
     if (!user_str_ok(filename)) return (uint32_t)-1;
+    if (task_current_is_user()) return (uint32_t)-1;   // 유저 영역이 하나뿐이라 Ring 3 에서의 exec 는 지원하지 않는다
     
     // ELF 파일 로드 및 실행
     extern int elf_load_and_execute(const char* filename);

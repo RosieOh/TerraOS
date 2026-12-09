@@ -1,8 +1,9 @@
 // kernel/paging.c - 가장 기본적인 페이지 단위 메모리 관리 (identity map)
-// 0~4MiB 는 4KiB 페이지, 4~32MiB(그래픽 백버퍼 예약 영역 포함)와 선형 프레임버퍼(LFB)는
+// 0~4MiB 는 4KiB 페이지, 4~48MiB(그래픽 백버퍼 예약 영역 포함)와 선형 프레임버퍼(LFB)는
 // PSE 4MiB 페이지로 identity 매핑한다.
 
 #include <stdint.h>
+#include "usermem.h"
 
 extern uint32_t gfx_fb_phys(void);
 extern uint32_t gfx_fb_size(void);
@@ -54,6 +55,12 @@ void paging_init(void) {
     // 4~32 MiB: 커널 힙/프레임 할당자 영역 밖의 예약 영역(그래픽 버퍼 등). Present|RW|PS
     for (uint32_t a = 0x400000; a < PDE_4M_IDENTITY_LIMIT; a += 0x400000) {
         page_directory[a >> 22] = a | 0x83;
+    }
+
+    // 유저 영역 [USER_BASE, USER_END): User 비트를 켠 4MiB 페이지. 위 identity 매핑을 같은 주소에서 덮어쓴다.
+    // 커널 이미지(1MiB~), 힙, VGA(0xB8000), 그래픽 버퍼 등 나머지는 Supervisor 전용이라 Ring 3 접근은 #PF 가 된다.
+    for (uint32_t a = USER_BASE; a < USER_END; a += 0x400000) {
+        page_directory[a >> 22] = a | 0x87;   // P|RW|User|PS
     }
 
     // 선형 프레임버퍼: 보통 0xFD000000 / 0xE0000000 부근. 캐시 비활성(PCD|PWT) 로 매핑

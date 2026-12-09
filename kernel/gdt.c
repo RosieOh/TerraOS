@@ -22,6 +22,21 @@ struct gdt_ptr {
 static struct gdt_entry gdt[6];
 static struct gdt_ptr   gdtp;
 
+// 32비트 TSS: Ring 3 -> Ring 0 전환(인터럽트/예외/int 0x80) 때 CPU 가 ss0:esp0 로 스택을 바꾼다.
+// 태스크 전환마다 tss_set_kernel_stack() 으로 esp0 를 그 태스크의 커널 스택 꼭대기로 갱신한다.
+struct tss_entry {
+    uint32_t prev_tss, esp0, ss0, esp1, ss1, esp2, ss2;
+    uint32_t cr3, eip, eflags, eax, ecx, edx, ebx, esp, ebp, esi, edi;
+    uint32_t es, cs, ss, ds, fs, gs, ldt;
+    uint16_t trap, iomap_base;
+} __attribute__((packed));
+
+static struct tss_entry tss;
+
+void tss_set_kernel_stack(uint32_t esp0) {
+    tss.esp0 = esp0;
+}
+
 // GDT 엔트리 설정
 static void gdt_set_gate(int num, uint32_t base, uint32_t limit, uint8_t access, uint8_t gran) {
     gdt[num].base_low = (base & 0xFFFF);
@@ -54,8 +69,11 @@ void gdt_init(void) {
     // 유저 데이터 세그먼트 (0x20) - Ring 3
     gdt_set_gate(4, 0, 0xFFFFFFFF, 0xF2, 0xCF);
     
-    // TSS 세그먼트 (0x28) - 나중에 사용
-    gdt_set_gate(5, 0, 0, 0, 0);
+    // TSS 세그먼트 (0x28): present, ring0, 32비트 사용 가능 TSS(0x89)
+    for (uint32_t i = 0; i < sizeof(tss); ++i) ((uint8_t*)&tss)[i] = 0;
+    tss.ss0 = 0x10;
+    tss.iomap_base = sizeof(tss);   // I/O 비트맵 없음 -> Ring 3 의 in/out 은 전부 #GP
+    gdt_set_gate(5, (uint32_t)&tss, sizeof(tss) - 1, 0x89, 0x00);
     
     // GDT 로드
     __asm__ volatile("lgdt (%0)" :: "r"(&gdtp));
@@ -71,5 +89,7 @@ void gdt_init(void) {
         "ljmp $0x08, $1f\n"
         "1:\n"
     );
-}
 
+    // 태스크 레지스터에 TSS 선택자(0x28) 로드
+    __asm__ volatile("ltr %%ax" :: "a"((uint16_t)0x28));
+}
