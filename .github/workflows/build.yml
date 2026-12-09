@@ -21,10 +21,26 @@ jobs:
       - name: 빌드 도구 설치
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-multilib nasm python3
+          sudo apt-get install -y gcc-multilib nasm python3 grub-pc-bin xorriso mtools qemu-system-x86
 
       - name: make all (호스트 gcc -m32)
         run: |
           make all \
             CC="gcc -fno-pie -fno-stack-protector -fno-asynchronous-unwind-tables" \
             LD="gcc -no-pie"
+
+      # GRUB ISO 와 그래픽 모드 스모크 테스트 (best effort): 부팅 후 렌더러가 프레임을 그리는지(debugcon fps 로그) 확인
+      - name: make iso (GRUB 멀티부트 ISO)
+        continue-on-error: true
+        run: |
+          make iso \
+            CC="gcc -fno-pie -fno-stack-protector -fno-asynchronous-unwind-tables" \
+            LD="gcc -no-pie"
+
+      - name: QEMU 그래픽 부팅 스모크 테스트
+        continue-on-error: true
+        run: |
+          timeout 25 qemu-system-i386 -cdrom build/terraOS.iso -vga std -m 128 -display none \
+            -debugcon file:debugcon.log -no-reboot || true
+          cat debugcon.log
+          grep -q "gfx fps=" debugcon.log

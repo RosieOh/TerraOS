@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include "io.h"
 #include "ui.h"
+#include "gui.h"
 
 // console.c
 extern void put_char_at(int row, int col, char c, uint8_t color);
@@ -141,9 +142,10 @@ int ui_poll_key(void) {
     return 0;
 }
 
-void ui_timer_ready(void) { timer_ready = 1; }
+void ui_timer_ready(void) { timer_ready = 1; gui_timer_ready(); }
 
 int ui_delay_ms(uint32_t ms, int skippable) {
+    if (gui_active()) return gui_delay_ms(ms, skippable);
     if (!timer_ready) return 0;
     uint64_t target = timer_ticks + (ms + 9) / 10;   // 100Hz
     while (timer_ticks < target) {
@@ -254,6 +256,7 @@ static void boot_draw_bar(uint32_t cur) {
 }
 
 void ui_boot_begin(void) {
+    if (gui_active()) { gui_boot_begin(); return; }
     boot_idx = 0;
     boot_skip = 0;
     ui_hud_init();
@@ -264,6 +267,7 @@ void ui_boot_begin(void) {
 }
 
 void ui_boot_step(const char* name, const char* detail) {
+    if (gui_active()) { gui_boot_step(name, detail); return; }
     int row = BOOT_ROW0 + boot_idx;
     ++boot_idx;
 
@@ -294,6 +298,7 @@ static int rtc_hour(void) {
 }
 
 void ui_boot_end(void) {
+    if (gui_active()) { gui_boot_end(); return; }
     boot_draw_bar(UI_BOOT_STEPS);
     int h = rtc_hour();
     const char* greet = "Hello.";
@@ -430,6 +435,7 @@ static void dash_draw_dynamic(void) {
 }
 
 void ui_status_screen(void) {
+    if (gui_active()) { gui_status_screen(); return; }
     int w = (UI_WIN_RIGHT - UI_WIN_LEFT + 1) / 2;   // 38
     console_clear_window(ATTR_VALUE);
 

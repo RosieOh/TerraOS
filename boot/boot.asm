@@ -7,12 +7,19 @@ section .multiboot
 align 4
     ; Multiboot 헤더 (버전 1)
     MULTIBOOT_MAGIC      equ 0x1BADB002
-    MULTIBOOT_FLAGS      equ 0x00000003        ; 메모리 정보 + 페이지 정렬
+    MULTIBOOT_FLAGS      equ 0x00000007        ; 페이지 정렬 + 메모리 정보 + 비디오 모드 요청
     MULTIBOOT_CHECKSUM   equ -(MULTIBOOT_MAGIC + MULTIBOOT_FLAGS)
 
     dd MULTIBOOT_MAGIC
     dd MULTIBOOT_FLAGS
     dd MULTIBOOT_CHECKSUM
+    ; 주소 필드(비트 16 미사용이라 무시됨)
+    dd 0, 0, 0, 0, 0
+    ; 비디오 모드 요청: 선형 프레임버퍼 1024x768x32 (GRUB 이 못 맞추면 텍스트 모드로 폴백)
+    dd 0                                       ; mode_type 0 = 그래픽
+    dd 1024                                    ; width
+    dd 768                                     ; height
+    dd 32                                      ; depth
 
 section .text
 global _start
