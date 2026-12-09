@@ -14,6 +14,7 @@ static inline int syscall(int num, int arg1, int arg2, int arg3) {
         "int $0x80"
         : "=a"(result)
         : "a"(num), "b"(arg1), "c"(arg2), "d"(arg3)
+        : "memory"      // 버퍼를 int 로 넘기므로 컴파일러가 버퍼 쓰기를 지우지 못하게 한다
     );
     return result;
 }
