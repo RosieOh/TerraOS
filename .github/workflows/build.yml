@@ -44,3 +44,12 @@ jobs:
             -debugcon file:debugcon.log -no-reboot || true
           cat debugcon.log
           grep -q "gfx fps=" debugcon.log
+
+      # 자가 점검 스모크 테스트 (best effort): 커널 커맨드라인 "selftest" 로 부팅해 시리얼 로그에서
+      # COOP OK / PREEMPT OK / USERMODE OK / USERFAULT OK / RING3 PREEMPT OK / SELFTEST DONE 마커를 확인한다.
+      - name: QEMU 자가 점검 (멀티태스킹 / 유저 모드)
+        continue-on-error: true
+        run: |
+          make selftest \
+            CC="gcc -fno-pie -fno-stack-protector -fno-asynchronous-unwind-tables" \
+            LD="gcc -no-pie"

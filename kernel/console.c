@@ -148,7 +148,10 @@ static void console_newline(uint8_t color) {
     }
 }
 
+extern void serial_putc(char c);
+
 static void console_putc_raw(char c, uint8_t color) {
+    serial_putc(c);   // COM1 미러 (QEMU -serial / CI 로그)
     if (c == '\n') {
         console_newline(color);
         return;
