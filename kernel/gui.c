@@ -1174,6 +1174,11 @@ static void anim_dirty(uint32_t ms) {
         int cx = g_w / 2, x = cx - tw(F_CLOCK, "00:00", -5) / 2 + tw(F_CLOCK, "00", -5) - 6;
         dirty_add(x, G_CHROME_H + 4, tw(F_CLOCK, ":", -5) + 24, 120);
     }
+    {   // 시:분이 바뀌면 큰 시계 숫자와 인사말도 다시 그린다 (콜론 외에는 평소에 더티로 잡지 않는다)
+        static int last_hm = -1;
+        int hh, mm, hm = rtc_cached(&hh, &mm) ? hh * 60 + mm : -2;
+        if (hm != last_hm) { last_hm = hm; dirty_add(0, G_CHROME_H, g_w, 190); }
+    }
     if (ms - g_view_t0 < 1300) dirty_add(0, G_CHROME_H, g_w, g_h - G_CHROME_H);   // 홈 등장 모션
     uint32_t sec = ms / 1000;
     if (sec != last_sec) {                                                  // 초마다: 툴바 값/시각/대시보드 창
